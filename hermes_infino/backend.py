@@ -446,9 +446,12 @@ class Backend:
 
     def builtin_rows(self, target: str) -> list[tuple[bool, dict]]:
         """This machine's `memory` rows kept from one of Hermes's built-in
-        memory files, each with whether it is in the person's own database."""
+        memory files, each with whether it is in the person's own database.
+        A row kept for a group chat is not one of them: its entry is taken out
+        of the file once the row keeps it (Provider._take_out_of_files), so
+        the file no longer says whether it stands."""
         sql = (f"SELECT {tables.ROW_ID}, content FROM {tables.MEMORY} "
-               f"WHERE origin = {tables.sql_string('builtin:' + target)}")
+               f"WHERE origin = {tables.sql_string('builtin:' + target)} AND {tables.chat_predicate(('',))}")
         return ([(False, r) for r in self.local.query_sql(sql)]
                 + [(True, r) for r in self.personal.query_sql(sql)])
 

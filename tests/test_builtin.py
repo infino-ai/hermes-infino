@@ -259,6 +259,63 @@ def test_a_review_entry_two_groups_reviews_saved_shows_in_neither(home, tmp_path
         assert "Acme" not in bots["g2"].prefetch("Acme deal")
 
 
+@pytest.mark.parametrize("values, surface", [(GROUP, "telegram"), (OTHER_GROUP, "telegram"), ({}, "cli")])
+def test_a_groups_entry_leaves_memory_md_once_its_row_keeps_it(home, tmp_path, monkeypatch, values, surface):
+    # Hermes puts MEMORY.md in the prompt of every session, in every chat: a
+    # group's note left there reaches the other chats and the owner.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])  # the owner's, by hand
+    a_review_saves("g1", "memory", GROUP_NOTE)
+    in_session(monkeypatch, values)
+    _, provider = make_manager(tmp_path, platform=surface, session_id="next")
+    turn(provider)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
+    assert contents(local_rows(tmp_path, tables.MEMORY)) == sorted([GROUP_NOTE, "deploys are on Tuesdays"])
+    turn(provider, 2)  # the entry gone from the file does not take its row with it
+    assert [r["chat"] for r in local_rows(tmp_path, tables.MEMORY) if r["content"] == GROUP_NOTE] == [GROUP_CHAT]
+    in_session(monkeypatch, GROUP)
+    assert "Acme" in provider.prefetch("Acme deal")
+    for chat in (OTHER_GROUP, DM, {}):
+        in_session(monkeypatch, chat)
+        assert "Acme" not in provider.prefetch("Acme deal")
+
+
+def test_a_user_md_entry_a_group_member_wrote_leaves_the_owners_file(home, tmp_path, monkeypatch):
+    # USER.md is what the agent knows of its owner: a member's "I am vegetarian"
+    # left there makes the owner vegetarian in every chat.
+    hermes_dispatch(monkeypatch)
+    write_file(tmp_path, "user", ["prefers short answers"])  # the owner's
+    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "user", "is vegetarian")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert builtin.read_entries(tmp_path, "user") == ["prefers short answers"]
+    assert all("vegetarian" not in r["content"] for r in personal_rows(tmp_path))
+
+
+def test_a_memory_md_entry_a_turn_outside_any_group_wrote_stays_in_the_file(home, tmp_path, monkeypatch):
+    # A direct message on a shared gateway saves team knowledge, kept for no chat.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, DM, "d1")
+    a_review_saves("d1", "memory", "deploys are on Tuesdays")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
+
+
+def test_a_groups_entry_out_of_the_file_is_still_forgotten_from_that_group(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    mgr, provider = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "memory", GROUP_NOTE)
+    turn(provider, 2)
+    assert builtin.read_entries(tmp_path, "memory") == []
+    assert json.loads(mgr.handle_tool_call("infino_forget", {"content": GROUP_NOTE}))["matched"] == 1
+    assert local_rows(tmp_path, tables.MEMORY) == []
+
+
 def test_a_note_kept_for_several_chats_can_be_forgotten_from_any_of_them(home, tmp_path, monkeypatch):
     in_session(monkeypatch, GROUP)
     mgr, provider = make_manager(tmp_path, platform="telegram", session_id="g1")

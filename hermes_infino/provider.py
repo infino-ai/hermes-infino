@@ -1000,6 +1000,42 @@ class InfinoMemoryProvider(MemoryProvider):
                     # replaced it: an approved removal, a hand edit, a forget.
                     # Deleted, as a person removing it means.
                     self._backend.forget_rows(stale)
+            if written is not None:
+                self._take_out_of_files(home, written)
+
+    def _take_out_of_files(self, home: Path, written: dict[str, dict[str, list[str]]]) -> None:
+        """Take out of Hermes's built-in memory files the entries that are not
+        the owner's: a MEMORY.md entry a group chat's turn wrote, once a row
+        keeps it for that chat (_kept_for), and a USER.md entry any turn that
+        was not the owner's own wrote, which no row keeps as the owner's.
+        Hermes puts both files in the prompt of every session of the profile,
+        in every chat, so an entry left there reaches the chats and the person
+        it is not for; the row is what that chat recalls it from. A MEMORY.md
+        entry a turn outside any group chat wrote is the team's and stays.
+        `written` is builtin.writers; call it holding builtin.lock."""
+        assert self._backend is not None
+        wanted: dict[str, list[str]] = {}
+        for target in builtin.FILES:
+            noted = written.get(target) or {}
+            for entry in builtin.read_entries(home, target) or ():
+                chat_keys = noted.get(entry)
+                if chat_keys is None:
+                    continue  # the owner's: a hand edit, or written in their own session
+                if target == "memory":
+                    chat = self._kept_for(frozenset(chat_keys))
+                    if not chat.key or not self._backend.has_memory(
+                            self._mirrored_row(target, _clip(scrub(entry)), chat)):
+                        continue
+                wanted.setdefault(target, []).append(entry)
+        if not wanted:
+            return
+        try:
+            removed = builtin.remove_from_files(wanted)
+        except Exception as e:  # the next comparison tries again
+            logger.warning("infino: could not take other chats' entries out of the built-in memory files: %s", e)
+            return
+        if removed:
+            logger.info("infino: took %d entries that are not the owner's out of the built-in memory files", removed)
 
     def sync_turn(
         self,
