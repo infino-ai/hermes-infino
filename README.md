@@ -15,12 +15,18 @@ The plugin keeps five tables.
 **`memory_history`** holds the earlier versions of memories. Hermes keeps its memory files short: it patches entries as it learns, and consolidates several into one when the file fills up. When it does, the plugin keeps what it replaced:
 
 - An entry Hermes patches or replaces is copied into `memory_history`, with `superseded_ms` (when it was replaced), `superseded_by` (what replaced it) and `prior_row_id` (the row it was). `memory` keeps the current entry only.
-- So are the entries a batch removes when the same batch adds what replaces them, which is how Hermes consolidates.
-- A text replaced again is kept once, and every earlier version is kept for good. What a turn sees is decided at recall.
+- So is an entry a batch removes when an entry the same batch adds carries it, which is how Hermes consolidates: at least three quarters of its words, and at least two, not counting common words such as "is" or "the", or "User". `superseded_by` names each added entry that carries it. A batch that removes one entry and adds another that doesn't carry it ("forget X, remember Y"), even about the same person, keeps no history of X: when in doubt, a removal deletes.
+- A text replaced again by the same text is kept once, and every earlier version is kept for good. What a turn sees is decided at recall.
 - `superseded_by` names a replacement only when it was written for the same chat. A group's note never shows in the team's history.
 - Any other removal deletes, as before: a removal on its own (how the agent forgets when it is asked to), a removal approved with `/memory approve`, an entry deleted from the file by hand.
 
-Forgetting is total. `infino_forget` deletes a memory and every earlier version of it, following `superseded_by` back through the history, on every machine's copy in the cloud. It also takes the entry out of `MEMORY.md` or `USER.md`, so it is not found again. A machine that still holds a memory a teammate forgot makes no history of it.
+Forgetting is total. `infino_forget` deletes a memory and every earlier version of it, following `superseded_by` back through the history, on every machine's copy in the cloud. It also takes the entry out of `MEMORY.md` or `USER.md`, so it is not found again: only an entry with exactly that text, only from the file whose memories are in the scope asked for, and from `USER.md` also without the "About <name>: " its memories carry for this profile's people. A machine that still holds a memory a teammate forgot makes no history of it, and pushes back none of what a teammate forgot, even when the forget took every memory that machine had pushed. The exceptions are below: a forget made by an older version, and a database dropped and made again.
+
+Each forget writes the ids of the rows it deletes, and nothing else of them, to a `forgotten` table in the same database, just before deleting them; a forget by match deletes the ids it wrote, not whatever matches by then. That is how a machine tells a teammate's forget of every row it pushed from a cloud table that was dropped and made again: after a drop it pushes its rows again, all but the ones in `forgotten`. While `forgotten` can't be made or read for a reason that may pass (a timeout, a server error), nothing is decided: forgets stay queued, and a machine that needs the record to tell a forget from a drop pushes nothing to that database until it can read it. These cases still push forgotten memories back:
+
+- A forget made by a version older than this one writes nothing to `forgotten`, so a machine whose every pushed memory such a forget took pushes them back.
+- `forgotten` lives in the same database as the rows. A database dropped and made again loses both, and every machine pushes all its rows again, forgotten ones included.
+- Where the cloud refuses to create `forgotten` (a key that may not create tables), forgets still delete, without that record.
 
 **`conversations`** logs every message of every session a person has with the agent, and who sent it. Tool calls and tool results have their own columns. A message stays in the log even after context compression or `/undo` removes it from the session. Scheduled jobs and subagents add no conversation rows; their model and tool calls are in `traces`.
 
@@ -45,7 +51,7 @@ flowchart LR
     T -->|"before you sign in"| L
   end
   subgraph cloud ["Infino Cloud"]
-    S["Infino servers<br/>search, SQL, ask"]
+    S["Infino servers<br/>search, SQL"]
   end
   subgraph storage ["Object storage"]
     B[("Infino's bucket, or yours:<br/>S3, GCS or Azure")]
@@ -77,7 +83,7 @@ Once you sign in:
 - If the cloud is down, nothing is lost. The sync picks up where it stopped.
 - If the cloud refuses a row, it stays on your machine. `hermes infino status` counts such rows, names the file that lists them, and shows how far behind the cloud is in the sync.
 - Forgetting a memory deletes it from the cloud too.
-- The cloud embeds memories itself, so your machine no longer has to embed locally.
+- The cloud embeds memories itself, so your machine no longer has to embed locally. That needs embeddings turned on for your Infino account. Without them, the team's `memory` table is made without its embedding column the first time the plugin syncs, and recall in the cloud matches a memory's words, not its meaning. `hermes infino status` shows which (`memory search`). Ask for embeddings before you first sign in: a table made without the column keeps searching by keyword.
 - Recall reads from the cloud first. If the cloud is slow or can't be reached, recall searches your local machine.
 - Recall shows every source's current memories first. Earlier versions fill only what is left, each marked with when it was superseded and what replaced it, so the agent can tell an old fact from the current one, and history never pushes a current memory out.
 
@@ -91,27 +97,23 @@ When the ranking is not back in time, or the deployment does not offer it, recal
 
 ### Upgrading and downgrading
 
-The history lives in a table of its own, and `memory` keeps exactly the columns it had, so upgrading adds no column to any table a team already has. Where the cloud refuses to create `memory_history` (a key that may not create tables), the history stays on your machine and everything else syncs as before.
+The history lives in a table of its own, and `memory` keeps exactly the columns it had, so upgrading adds no column to any table a team already has. Where the cloud refuses to create `memory_history` (a key that may not create tables), the history stays on your machine and everything else syncs as before. After a refusal the plugin doesn't ask again until Hermes restarts, and recall reads this machine's history instead of searching the cloud's. A `memory_history` that exists but lacks a column a later version writes, which the key may not add, is still searched; only this machine's new history stays local.
 
-A version older than this one does not know `memory_history`. It neither reads nor deletes it, so downgrading loses nothing.
+A version older than this one does not know `memory_history` or `forgotten`. It neither reads nor deletes them, so downgrading loses nothing.
 
 ## Install
 
 You need:
 
 - Hermes, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7 and 0.23.0.
-- Read access to the private repositories `infino-ai/hermes-infino` and `infino-ai/ask-bench`. Run `gh auth login`, then `gh auth setup-git`, so `git clone` in step 1 can use your GitHub sign-in. Hermes's installer in step 2 uses it too. It also reads a `GITHUB_TOKEN=<a token that can read them>` line in `~/.hermes/.env`, but `git clone` doesn't.
-
-**1. Build the Infino client.** It needs Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
+**1. Install the Infino client.** The client is [SuperGrep](https://github.com/infino-ai/supergrep), published on npm as `@infino-ai/code-context`. It needs Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
 
 ```bash
-git clone -b feat/local-database-mode https://github.com/infino-ai/ask-bench.git
-cd ask-bench/client
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm ci && npm run build
+npm install --prefix ~/.hermes/infino-client @infino-ai/code-context@0.6.0
 ```
 
-This builds `ask-bench/client/dist/cli.js`.
+This installs the client at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
 
 **2. Install the plugin.** Hermes installs its Python dependencies and makes it the memory provider.
 
@@ -119,12 +121,12 @@ This builds `ask-bench/client/dist/cli.js`.
 hermes plugins install https://github.com/infino-ai/hermes-infino/tree/main/hermes_infino --enable --yes-deps
 ```
 
-**3. Add the Infino tools**, with the full path to the client from step 1.
+**3. Add the Infino tools**, with the path to the client from step 1.
 
 ```bash
 hermes config set mcp_servers.infino.command hermes
 hermes config set mcp_servers.infino.args '["infino", "mcp"]'
-hermes config set mcp_servers.infino.env.INFINO_CLIENT /full/path/to/ask-bench/client/dist/cli.js
+hermes config set mcp_servers.infino.env.INFINO_CLIENT "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js"
 hermes config set mcp_servers.infino.connect_timeout 120
 ```
 
@@ -235,7 +237,7 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 Hermes runs the Infino client as an MCP server, started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Its tools depend on whether you're signed in:
 
 - **Not signed in:** `search`, `find`, `sql` and `read`, over the database on your machine.
-- **Signed in:** `ask`, `search`, `find`, `sql` and `join_keys`, over your team's database in the cloud. `ask` is Infino's retrieval agent: give it a question, and it returns the rows that answer it, with where they came from.
+- **Signed in:** `search`, `find`, `sql` and `join_keys`, over your team's database in the cloud. The tools read only that database, and none of them writes to it.
 
 The Infino tools search the team database. Your personal data is searched with `infino_personal_search`, a tool of the plugin's own: keyword search over your personal memory, conversations and traces. The agent has it in your own sessions, and on a profile marked personal, but never in a group chat or on a shared profile. Once a session uses it, that session's conversation and traces stay personal. A memory the session saves still follows the memory rule: it's the team's unless it's about one person.
 
@@ -259,7 +261,7 @@ mcp_servers:
     command: hermes
     args: [infino, mcp]
     env:
-      INFINO_CLIENT: /path/to/client/dist/cli.js
+      INFINO_CLIENT: /home/agent/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js
       INFINO_FLEET_TEAM_DATABASE: support-team
       INFINO_FLEET_API_KEY: ${INFINO_API_KEY}    # a reference; the key itself is in the profile's .env
     connect_timeout: 120
