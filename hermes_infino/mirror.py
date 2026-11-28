@@ -54,11 +54,29 @@ that is there but cannot be read (a power loss) has lost where the marks
 were, so every row stored by then is checked with the cloud the same way
 before it is sent.
 
+A long message goes to the cloud as its chunks (`chunks.py`): several rows
+sharing its `row_id`, which are one row to the sync. They go in one append,
+which lands all of them or none; the check of what the cloud has counts them,
+so a message the cloud has only part of (a load that failed part way) is
+deleted there and sent again whole, never taken as sent.
+
 A row the cloud refuses outright (too large, malformed) is set aside in
-REFUSED_FILE and the source goes on; a source the cloud is failing on stops
-without stopping the others, or the forgets. A worker too busy to take a
-batch (413, its memory over budget while other queries fill it) refuses no
-row: that is the sync's failure, and the rows go with a later one.
+REFUSED_FILE - a message with every one of its chunks - and the source goes
+on; a source the cloud is failing on stops without stopping the others, or
+the forgets. A worker too busy to take a batch (413, its memory over budget
+while other queries fill it) refuses no row: that is the sync's failure, and
+the rows go with a later one.
+
+Many rows at once go by a platform load (LOAD_JOB_MIN_ROWS). A load goes on
+on the platform whether or not this process waits for it, so it is noted in
+STATE_FILE before it is asked for, and a sync that finds one noted settles it
+before it sends anything more of its source: while the load may still write
+the table, the source's rows wait; once it has landed them the mark moves past
+them; once it has ended otherwise, each of its rows is asked about (they may
+be there in part) and sent only if the cloud lacks it. A load that has not
+ended LOAD_GIVE_UP_MS after it started is cancelled, and settled once it has
+stopped. A platform or key that takes no load - its upload or load refused -
+gets appends from then on, the same sync.
 
 A local commit slower than the settle window, or stamped behind its table's
 latest row (a clock put back), may have been passed by a mark before it was
@@ -92,13 +110,15 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional
 
 from . import chunks, config, recall, tables
-from .client import InfinoClient, InfinoError, LoadsUnsupported
+from .client import (LANDED_LOAD_STATES, LIVE_LOAD_STATES, STOPPED_LOAD_STATE, InfinoClient, InfinoError,
+                     LoadBusy, LoadFailed, LoadsUnsupported)
 from .local import LATE_COMMITS_FILE, LocalStore, append_line
 
 logger = logging.getLogger(__name__)
@@ -154,6 +174,16 @@ LOAD_JOB_MIN_ROWS = 700
 # The most rows, and the most JSON, one load carries.
 LOAD_MAX_ROWS = 20_000
 LOAD_MAX_BYTES = 64_000_000
+# A load noted in STATE_FILE that has not ended this long after it started is
+# cancelled: its source's rows wait on it until then.
+LOAD_GIVE_UP_MS = 60 * 60_000
+# How long a load with no record of it yet is taken to be starting (its start
+# may not have been answered) rather than never started.
+LOAD_RECORD_GRACE_MS = 5 * 60_000
+# What a sync finds of a noted load (`_settle_load`).
+LOAD_LANDED = "landed"
+LOAD_RUNNING = "running"
+LOAD_ENDED = "ended"
 # Row ids per cloud delete.
 FORGET_BATCH = 100
 # The latest rows pushed that a table's loss is checked against (with the
@@ -197,27 +227,33 @@ def _fit(rows: list[dict], max_bytes: Optional[int] = None) -> list[dict]:
     return rows
 
 
-def _parts(rows: list[dict]) -> list[list[dict]]:
-    """`rows` in appends of at most PUSH_MAX_BYTES of JSON each, never
-    parting the chunks of one message (the rows that share a `row_id`): a
-    check of what the cloud has asks by `row_id`, so a message the cloud
-    has part of would read as there. A message larger than that goes alone."""
-    parts: list[list[dict]] = []
-    part: list[dict] = []
+def _messages(rows: list[dict]) -> list[list[dict]]:
+    """`rows` as messages: each run of rows sharing a `row_id` (a long
+    message's chunks, which `chunks.expand` puts together) is one."""
+    out: list[list[dict]] = []
+    for r in rows:
+        if out and out[-1][0].get(tables.ROW_ID) == r.get(tables.ROW_ID):
+            out[-1].append(r)
+        else:
+            out.append([r])
+    return out
+
+
+def _parts(rows: list[dict]) -> list[list[list[dict]]]:
+    """`rows` in appends of at most PUSH_MAX_BYTES of JSON each, as their
+    messages (`_messages`), never parting one message's rows: an append
+    lands all its rows or none, so a message is in the cloud whole or not at
+    all. A message larger than that goes alone."""
+    parts: list[list[list[dict]]] = []
+    part: list[list[dict]] = []
     size = 0
-    i = 0
-    while i < len(rows):
-        j = i + 1
-        while j < len(rows) and rows[j].get(tables.ROW_ID) == rows[i].get(tables.ROW_ID):
-            j += 1
-        group = rows[i:j]
-        grown = sum(len(json.dumps(r, default=str)) for r in group)
+    for message in _messages(rows):
+        grown = sum(len(json.dumps(r, default=str)) for r in message)
         if part and size + grown > PUSH_MAX_BYTES:
             parts.append(part)
             part, size = [], 0
-        part += group
+        part.append(message)
         size += grown
-        i = j
     if part:
         parts.append(part)
     return parts
@@ -609,22 +645,38 @@ class Mirror:
         except OSError:
             return 0
 
-    def _save_state(self, marks: dict, last_error: str = "", in_flight=(), recheck: Optional[dict] = None) -> None:
+    def _save_state(self, marks: dict, last_error: str = "", in_flight=(), recheck: Optional[dict] = None,
+                    loads: Optional[dict] = None) -> None:
         """The marks, why the last sync stopped, the sources whose append had
         been sent but not answered (`in_flight`: written before every append,
         so a process killed mid-append leaves the next sync a note to check
-        what reached the cloud), and the re-checks still to finish (see
-        `_take_late_commits`). On disk before it replaces the last state, so a
-        power loss leaves one or the other whole."""
+        what reached the cloud), the re-checks still to finish (see
+        `_take_late_commits`), and the loads not settled yet, by source
+        (`_load`; None keeps those the file has). On disk before it replaces
+        the last state, so a power loss leaves one or the other whole."""
+        if loads is None:
+            loads = self._loads(self._state())
         path = self.dir / STATE_FILE
         tmp = path.with_suffix(".tmp")
         with open(tmp, "w") as f:
             f.write(json.dumps({"marks": {t: list(m) if m else None for t, m in marks.items()},
                                 "last_error": last_error, "in_flight": list(in_flight),
-                                "recheck": {t: list(m) for t, m in (recheck or {}).items()}, "at_ms": _now_ms()}))
+                                "recheck": {t: list(m) for t, m in (recheck or {}).items()},
+                                "loads": loads, "at_ms": _now_ms()}))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+
+    @staticmethod
+    def _loads(state: dict) -> dict[str, dict]:
+        """The loads a state notes as not settled, by source: each one's upload
+        `prefix`, the `last` row it carries, when it `started_ms`, and when it
+        was cancelled (`cancelled_ms`), if it was."""
+        raw = state.get("loads")
+        if not isinstance(raw, dict):
+            return {}
+        return {k: v for k, v in raw.items()
+                if isinstance(v, dict) and isinstance(v.get("prefix"), str) and isinstance(v.get("last"), list)}
 
     def _in_flight(self, state: dict) -> list[str]:
         """The sources whose last append was never answered: that batch may
@@ -687,6 +739,7 @@ class Mirror:
             marks = self.marks()
             unsure = set(self._in_flight(state))
             recheck = self._rechecks(state)
+            loads = self._loads(state)
             self._take_late_commits(state, marks, unsure, recheck)
             until = _now_ms() - SETTLE_MS
             pushed: dict[str, int] = {}
@@ -697,6 +750,34 @@ class Mirror:
                     continue  # its rows stay here, and its mark where it is, until its tables are right
                 if src.table in tables.OPTIONAL and not self._optional_made(src.database, src.table):
                     continue  # this table's rows stay here until it is made; the others go on
+                pending = loads.get(src.mark)
+                if pending is not None:
+                    # A load an earlier sync left: nothing more of this source
+                    # goes until it is settled, so none of its rows is sent
+                    # again while it may still land them.
+                    try:
+                        outcome = self._settle_load(src, pending)
+                    except Exception as e:
+                        logger.info("infino: %s waits on a load whose state could not be read: %s", src.mark, e)
+                        failure = failure or e
+                        continue
+                    if outcome == LOAD_RUNNING:
+                        logger.info("infino: %s waits on its load, which has not ended", src.mark)
+                        self._save_state(marks, in_flight=sorted(unsure), recheck=recheck, loads=loads)
+                        continue
+                    loads.pop(src.mark)
+                    last = (int(pending["last"][0]), str(pending["last"][1]))
+                    if outcome == LOAD_LANDED:
+                        marks[src.mark] = max(marks.get(src.mark) or last, last)
+                        if src.mark in recheck and marks[src.mark] >= recheck[src.mark]:
+                            recheck.pop(src.mark)
+                        unsure.discard(src.mark)
+                    else:
+                        # Ended without landing them all: each of its rows is
+                        # asked about, and sent only if the cloud lacks it.
+                        unsure.add(src.mark)
+                        recheck[src.mark] = max(recheck.get(src.mark, last), last)
+                    self._save_state(marks, in_flight=sorted(unsure), recheck=recheck, loads=loads)
                 check = src.mark in unsure
                 try:
                     while True:
@@ -717,7 +798,9 @@ class Mirror:
                         first = (int(rows[0][tables.STORED]), str(rows[0][tables.ROW_ID]))
                         last = (int(rows[-1][tables.STORED]), str(rows[-1][tables.ROW_ID]))
                         kept = self._sendable(src, rows)
-                        send = self._not_in_cloud(src, kept) if kept and (check or (upto and first <= upto)) else kept
+                        out = chunks.expand(src.table, kept, self.chunker)
+                        send, partial = (self._not_in_cloud(src, out) if out and (check or (upto and first <= upto))
+                                         else (out, []))
                         check = False
                         # The note names every source still unsure, not this one
                         # alone: a sync killed before the answer leaves them all.
@@ -726,8 +809,10 @@ class Mirror:
                         # before the batch, whose rows are then each asked about,
                         # not only those in that sync's first batch.
                         recheck[src.mark] = max(upto or last, last)
-                        self._save_state(marks, in_flight=sorted(unsure | {src.mark}), recheck=recheck)
-                        self._push(src, send, by_load)
+                        in_flight = sorted(unsure | {src.mark})
+                        self._save_state(marks, in_flight=in_flight, recheck=recheck, loads=loads)
+                        if not (by_load and send and self._load(src, send, last, marks, in_flight, recheck, loads)):
+                            self._push(src, send, partial)
                         # Its unanswered batch was checked with this one, and this one went.
                         unsure.discard(src.mark)
                         # The mark moves after each accepted batch, so a failed
@@ -735,7 +820,7 @@ class Mirror:
                         marks[src.mark] = last
                         if marks[src.mark] >= recheck[src.mark]:
                             recheck.pop(src.mark)  # past every row that might be in the cloud
-                        self._save_state(marks, in_flight=sorted(unsure), recheck=recheck)
+                        self._save_state(marks, in_flight=sorted(unsure), recheck=recheck, loads=loads)
                         pushed[src.mark] += len(kept)
                         if progress:
                             progress(src.mark, pushed[src.mark])
@@ -753,9 +838,9 @@ class Mirror:
                 failure = failure or e
             failure = failure or next(iter(waiting.values()), None)
             if failure is not None:
-                self._save_state(marks, f"{type(failure).__name__}: {failure}", sorted(unsure), recheck)
+                self._save_state(marks, f"{type(failure).__name__}: {failure}", sorted(unsure), recheck, loads)
                 raise failure
-            self._save_state(marks, in_flight=sorted(unsure), recheck=recheck)
+            self._save_state(marks, in_flight=sorted(unsure), recheck=recheck, loads=loads)
             return pushed
 
     def _sendable(self, src: Source, rows: list[dict]) -> list[dict]:
@@ -768,51 +853,119 @@ class Mirror:
             return rows
         return [r for r in rows if r.get("scope") != recall.PERSONAL]
 
-    def _push(self, src: Source, rows: list[dict], by_load: bool = False) -> None:
-        """Append rows: a long message as its chunks (`chunks.expand`), each
-        append within PUSH_MAX_BYTES, or `by_load` all of them by one load job.
-        A row the cloud refuses outright is set aside
-        (REFUSED_FILE) rather than refused again on every sync, stalling the
-        source: always for "too large" or "unprocessable"; for a plain 400
-        only when other rows of the batch were accepted, since a 400 on every
-        row says the table, not a row, is the trouble. A load that fails
-        raises, as an append that fails does: the source is unsure, and the
-        next sync sends its rows by appends, asking the cloud which it has."""
+    def _push(self, src: Source, rows: list[dict], partial: list[str] = ()) -> None:
+        """Append rows as they go to the cloud (`chunks.expand`: a long message
+        as its chunks), each append within PUSH_MAX_BYTES and never parting
+        one message's rows (`_parts`). The messages in `partial`, which the
+        cloud has only part of, are deleted there first, then sent whole.
+
+        A message the cloud refuses outright is set aside (REFUSED_FILE),
+        every one of its rows with it, rather than refused again on every
+        sync, stalling the source: always for "too large" or "unprocessable";
+        for a plain 400 only when other messages of the batch were accepted,
+        since a 400 on every one says the table, not a message, is the
+        trouble."""
+        ids = sorted(partial)
+        for start in range(0, len(ids), FORGET_BATCH):
+            self.client.delete(src.database, src.table,
+                               f"{tables.ROW_ID} IN ({', '.join(map(tables.sql_string, ids[start:start + FORGET_BATCH]))})")
         if not rows:
             return
-        if by_load and self.loads:
-            try:
-                self.client.load(src.database, src.table, chunks.expand(src.table, rows, self.chunker))
-                return
-            except LoadsUnsupported as e:
-                logger.info("infino: this platform runs no load jobs (%s); rows go by appends", e)
-                self.loads = False
-        refused: list[tuple[dict, InfinoError]] = []
+        refused: list[tuple[list[dict], InfinoError]] = []
         accepted = 0
-        for part in _parts(chunks.expand(src.table, rows, self.chunker)):
+        for part in _parts(rows):
             accepted += self._push_finding_refused(src, part, refused)
-        for row, error in refused:
+        for message, error in refused:
             if error.status != BAD_REQUEST or accepted:
-                self._set_aside(src, row, error)
+                self._set_aside(src, message[0], error)
             else:
                 raise error
 
-    def _push_finding_refused(self, src: Source, rows: list[dict], refused: list) -> int:
-        """Append rows, halving a refused batch down to the rows refused; how
-        many were accepted. Failures other than refusals are raised, a busy
-        worker's 413 (OVER_BUDGET) among them."""
+    def _push_finding_refused(self, src: Source, messages: list[list[dict]], refused: list) -> int:
+        """Append messages (each its rows), halving a refused batch down to the
+        messages refused, never parting one; how many rows were accepted.
+        Failures other than refusals are raised, a busy worker's 413
+        (OVER_BUDGET) among them."""
+        rows = [r for message in messages for r in message]
         try:
             self.client.append(src.database, src.table, rows)
             return len(rows)
         except InfinoError as e:
             if e.status not in REFUSED_STATUSES or OVER_BUDGET in e.message:
                 raise
-            if len(rows) == 1:
-                refused.append((rows[0], e))
+            if len(messages) == 1:
+                refused.append((messages[0], e))
                 return 0
-            mid = len(rows) // 2
-            return (self._push_finding_refused(src, rows[:mid], refused)
-                    + self._push_finding_refused(src, rows[mid:], refused))
+            mid = len(messages) // 2
+            return (self._push_finding_refused(src, messages[:mid], refused)
+                    + self._push_finding_refused(src, messages[mid:], refused))
+
+    def _load(self, src: Source, rows: list[dict], last: tuple[int, str], marks: dict, in_flight: list[str],
+              recheck: dict, loads: dict) -> bool:
+        """Send rows by one platform load; whether they landed by it. False,
+        nothing loaded, when the platform or key takes no load of them (and
+        none from then on: `self.loads`) or another load of the table is
+        running: the caller sends them by appends instead.
+
+        The load is noted in STATE_FILE (`loads`, by source, with the `last`
+        row it carries) before it is asked for, and taken off once it has
+        landed, or ended without landing: a sync that stops before then -
+        killed, or tired of waiting (TimeoutError) - leaves the next sync to
+        settle it (`_settle_load`) before it sends any of the source's rows.
+        One that ended without landing raises LoadFailed: the source is
+        unsure, and the next sync asks about each of its rows."""
+        try:
+            prefix = self.client.upload(src.database, src.table, rows)
+        except LoadsUnsupported as e:
+            logger.info("infino: the platform takes no load from this key (%s); rows go by appends", e)
+            self.loads = False
+            return False
+        loads[src.mark] = {"prefix": prefix, "last": list(last), "started_ms": _now_ms()}
+        self._save_state(marks, in_flight=in_flight, recheck=recheck, loads=loads)
+        try:
+            self.client.start_load(src.database, src.table, prefix)
+        except (LoadsUnsupported, LoadBusy) as e:
+            loads.pop(src.mark)
+            self._save_state(marks, in_flight=in_flight, recheck=recheck, loads=loads)
+            if isinstance(e, LoadsUnsupported):
+                logger.info("infino: the platform refused a load from this key (%s); rows go by appends", e)
+                self.loads = False
+            else:
+                logger.info("infino: another load of %s is running; these rows go by appends: %s", src.table, e)
+            return False
+        try:
+            self.client.wait_for_load(src.database, src.table, prefix)
+        except LoadFailed:
+            loads.pop(src.mark)
+            self._save_state(marks, in_flight=in_flight, recheck=recheck, loads=loads)
+            raise
+        loads.pop(src.mark)  # saved with the mark the caller moves past its rows
+        return True
+
+    def _settle_load(self, src: Source, pending: dict) -> str:
+        """What became of a load an earlier sync noted (`_load`): LOAD_LANDED,
+        its rows all in the table; LOAD_RUNNING, while it may still write the
+        table - live, stopped (it may be offered again), or not recorded yet
+        LOAD_RECORD_GRACE_MS after it started; or LOAD_ENDED, otherwise: it
+        failed, was cancelled, or another load's record replaced its own, and
+        its rows may be in the table in part. One not ended LOAD_GIVE_UP_MS
+        after it started is cancelled (noted in `pending`, which the caller
+        saves) and ends once it has stopped."""
+        state = self.client.load_state(src.database, src.table, str(pending["prefix"]))
+        if state in LANDED_LOAD_STATES:
+            return LOAD_LANDED
+        age = _now_ms() - int(pending.get("started_ms") or 0)
+        cancelled = pending.get("cancelled_ms") is not None
+        if state is None:
+            return LOAD_RUNNING if age < LOAD_RECORD_GRACE_MS else LOAD_ENDED
+        if state in LIVE_LOAD_STATES or (state == STOPPED_LOAD_STATE and not cancelled):
+            if not cancelled and age >= LOAD_GIVE_UP_MS:
+                logger.warning("infino: %s's load has not ended after %d minutes; it is cancelled, and its rows "
+                               "are sent by appends once it has stopped", src.mark, age // 60_000)
+                self.client.cancel_load(src.database, src.table)
+                pending["cancelled_ms"] = _now_ms()
+            return LOAD_RUNNING
+        return LOAD_ENDED
 
     def _set_aside(self, src: Source, row: dict, error: InfinoError) -> None:
         logger.warning("infino: the cloud refused %s row %s; it stays on this machine: %s",
@@ -858,14 +1011,22 @@ class Mirror:
             f.truncate()
             fcntl.flock(f, fcntl.LOCK_UN)
 
-    def _not_in_cloud(self, src: Source, rows: list[dict]) -> list[dict]:
-        """The rows of a batch the cloud does not have, nor had and forgot
-        (in `forgotten`)."""
-        ids = ", ".join(tables.sql_string(str(r[tables.ROW_ID])) for r in rows)
-        have = {str(r.get(tables.ROW_ID)) for r in self.client.query_sql(
-            src.database, f"SELECT {tables.ROW_ID} FROM {src.table} WHERE {tables.ROW_ID} IN ({ids})")}
-        have |= self._forgotten(src, {str(r[tables.ROW_ID]) for r in rows} - have)
-        return [r for r in rows if str(r[tables.ROW_ID]) not in have]
+    def _not_in_cloud(self, src: Source, rows: list[dict]) -> tuple[list[dict], list[str]]:
+        """Of a batch's rows as they go to the cloud (a long message as its
+        chunks, sharing its `row_id`), those to send, and the messages the
+        cloud has only part of. A message is asked about by counting its rows
+        in the cloud: none, and it is sent unless a forget took it (in
+        `forgotten`); as many as it has here, or more, and it is there; some
+        but fewer (a load that failed part way), and it is deleted there and
+        sent whole (`_push`)."""
+        want = Counter(str(r[tables.ROW_ID]) for r in rows)
+        ids = ", ".join(tables.sql_string(i) for i in sorted(want))
+        found = Counter(str(r.get(tables.ROW_ID)) for r in self.client.query_sql(
+            src.database, f"SELECT {tables.ROW_ID} FROM {src.table} WHERE {tables.ROW_ID} IN ({ids})"))
+        absent = {i for i in want if not found[i]}
+        partial = sorted(i for i in want if 0 < found[i] < want[i])
+        send = (absent - self._forgotten(src, absent)) | set(partial)
+        return [r for r in rows if str(r[tables.ROW_ID]) in send], partial
 
     def unpushed(self) -> bool:
         """Whether a sync has anything to send: a local row past its source's

@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from hermes_infino import chunks, config, mirror, tables
+from hermes_infino.client import InfinoClient
 from hermes_infino.local import PERSONAL_DB_DIR, LocalStore
 from hermes_infino.mirror import Mirror
 
@@ -120,6 +121,42 @@ def test_a_message_whose_chunks_reached_the_cloud_before_the_answer_is_not_sent_
     monkeypatch.setattr(m.client, "append", real)
     m.sync(wait=True)
     assert len(platform.rows(TEAM_DB, tables.CONVERSATIONS)) == 3
+
+
+def test_a_message_the_cloud_refuses_one_chunk_of_is_set_aside_whole(m, platform):
+    platform.refused_marker, platform.refused_status = "line 299:", 413  # in the last chunk only
+    m.local.append(tables.CONVERSATIONS, [
+        {tables.ROW_ID: "long", "session_id": "s", "seq": 0, "role": "tool", "tool_result": long_text()},
+        {tables.ROW_ID: "short", "session_id": "s", "seq": 1, "role": "user", "content": "thanks"}])
+    m.sync(wait=True)
+    assert [r[tables.ROW_ID] for r in platform.rows(TEAM_DB, tables.CONVERSATIONS)] == ["short"]
+    assert m.refused() == 1  # the message, once: none of its chunks is in the cloud
+    platform.refused_marker = None
+    m.sync(wait=True)
+    assert [r[tables.ROW_ID] for r in platform.rows(TEAM_DB, tables.CONVERSATIONS)] == ["short"]
+
+
+def test_a_conversations_table_from_before_chunks_takes_them_from_a_key_that_may_not_manage_it(
+        home, platform, tmp_path):
+    platform.schema_patch_refused = True  # a key that may write, not manage
+    settings = sign_in(tmp_path, platform)
+    old = InfinoClient(settings.api_key, settings.url)
+    old.ensure_database(TEAM_DB)
+    old.ensure_table(TEAM_DB, tables.CONVERSATIONS,
+                     [f for f in tables.CONVERSATIONS_SCHEMA if f["name"] != tables.CHUNK], tables.CONVERSATIONS_INDEXES)
+    state = config.state_dir(tmp_path)
+    team, personal = LocalStore.under(state), LocalStore.under(state, PERSONAL_DB_DIR)
+    team.ensure_tables(with_vectors=False)
+    personal.ensure_tables(with_vectors=False, only=tables.PERSONAL)
+    m = Mirror(settings, team, personal)
+    m.chunker = fake_chunker
+    m.ensure_cloud_tables()  # the missing `chunk` holds up nothing
+    m.local.append(tables.CONVERSATIONS, [{tables.ROW_ID: "t1", "session_id": "s", "seq": 0, "role": "tool",
+                                           "tool_result": long_text()}])
+    m.local.append(tables.MEMORY, [{tables.ROW_ID: "m1", "content": "deploys freeze on Fridays", "scope": "team"}])
+    m.sync(wait=True)
+    assert [r[chunks.CHUNK_COLUMN] for r in platform.rows(TEAM_DB, tables.CONVERSATIONS)] == [0, 1, 2]
+    assert [r[tables.ROW_ID] for r in platform.rows(TEAM_DB, tables.MEMORY)] == ["m1"]
 
 
 def test_every_text_table_is_embedded_in_the_cloud(m, platform):

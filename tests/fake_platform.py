@@ -74,7 +74,14 @@ class FakePlatform:
         self.loads: list[tuple[str, str, int]] = []
         self.load_records: dict[tuple[str, str], dict] = {}
         self.no_loads = False          # the uploads route answers 404 (a platform with no load jobs)
+        self.upload_status = None      # opening an upload answers this status (400: one not taken from here)
+        self.start_status = None       # starting a load answers this status
         self.failed_loads = 0          # next N loads end failed, with no row landed
+        self.partial_failed_loads = 0  # next N loads land their first `partial_rows` rows, then end failed
+        self.partial_rows = 1
+        self.hold_loads = False        # loads started from now on run until finish_loads() or stop_loads()
+        self.cancels: list[tuple[str, str]] = []  # each DELETE of a load, (db, table)
+        self._held: dict[tuple[str, str], list[dict]] = {}  # a running load's rows, not committed yet
         self.stale_load_reads = 0      # next N record reads answer an earlier load's record
         self.keys_seen: list[str] = []  # the bearer key of every request
         self._lock = threading.Lock()
@@ -87,6 +94,21 @@ class FakePlatform:
 
     def rows(self, db: str, table: str) -> list[dict]:
         return list(self.databases.get(db, {}).get(table, []))
+
+    def finish_loads(self) -> None:
+        """Every running load commits its rows and succeeds."""
+        with self._lock:
+            for (db, table), rows in list(self._held.items()):
+                self.databases[db][table].extend({"_id": str(i), **r} for i, r in enumerate(rows))
+                self.loads.append((db, table, len(rows)))
+                self.load_records[(db, table)]["state"] = "succeeded"
+            self._held.clear()
+
+    def stop_loads(self) -> None:
+        """Every running load stops before committing its rows, resumable."""
+        with self._lock:
+            for key in self._held:
+                self.load_records[key]["state"] = "stopped"
 
     def _handler(self):
         fake = self
@@ -128,6 +150,19 @@ class FakePlatform:
                         self._send(200, [{"name": n} for n in fake.databases])
                     elif parts[:2] == ["v1", "hydrate"] and len(parts) == 3:
                         self._send(*fake._load_record(urllib.parse.unquote(parts[2]), params["table"]))
+                    else:
+                        self._send(404, {"error": "no route"})
+
+            def do_DELETE(self):
+                parsed = urllib.parse.urlparse(self.path)
+                with fake._lock:
+                    fake.requests.append((parsed.path, "{}"))
+                    if self._refused_key():
+                        return
+                    params = dict(urllib.parse.parse_qsl(parsed.query))
+                    parts = parsed.path.strip("/").split("/")
+                    if parts[:2] == ["v1", "hydrate"] and len(parts) == 3:
+                        self._send(*fake._cancel(urllib.parse.unquote(parts[2]), params["table"]))
                     else:
                         self._send(404, {"error": "no route"})
 
@@ -284,17 +319,33 @@ class FakePlatform:
         if self.no_loads:
             return 404, {"error": "no route hydrate"}, None
         if rest == ["uploads"]:
+            if self.upload_status is not None:
+                return self.upload_status, {"error": "this upload is not accepted"}, None
             prefix = f"uploads/{len(self.uploads) + len(self.loads)}-{len(self.requests)}/"
             self.uploads[prefix] = b""
             files = [{"name": f["name"], "url": f"{self.url}/upload/{prefix}{f['name']}"} for f in body["files"]]
             return 200, {"prefix": prefix, "files": files}, None
         table, prefix = body["table"], body["source"]["prefix"]
+        if self.start_status is not None:
+            return self.start_status, {"error": "this load is not accepted"}, None
+        record = self.load_records.get((db, table))
+        if record is not None and record["state"] in ("admitting", "pending", "running", "cancelling"):
+            return 409, {"error": "a load of this table is running"}, {"Retry-After": "0"}
         request = {"table": table, "source": body["source"], "if_exists": body.get("if_exists")}
         if self.failed_loads > 0:
             self.failed_loads -= 1
             self.load_records[(db, table)] = {"state": "failed", "error": "scripted", "request": request}
             return 202, {"job": f"hydrate/{db}/{table}", "state": "admitting"}, None
         rows = [json.loads(line) for line in self.uploads[prefix].decode().splitlines() if line]
+        if self.hold_loads:
+            self._held[(db, table)] = rows
+            self.load_records[(db, table)] = {"state": "running", "request": request}
+            return 202, {"job": f"hydrate/{db}/{table}", "state": "admitting"}, None
+        if self.partial_failed_loads > 0:
+            self.partial_failed_loads -= 1
+            self._route(["v1", "append", db], {"table": table}, {"data": rows[:self.partial_rows]})
+            self.load_records[(db, table)] = {"state": "failed", "error": "scripted", "request": request}
+            return 202, {"job": f"hydrate/{db}/{table}", "state": "admitting"}, None
         status, out, _ = self._route(["v1", "append", db], {"table": table}, {"data": rows})
         if status != 200:
             self.load_records[(db, table)] = {"state": "failed", "error": str(out), "request": request}
@@ -302,6 +353,22 @@ class FakePlatform:
             self.loads.append((db, table, len(rows)))
             self.load_records[(db, table)] = {"state": "succeeded", "request": request}
         return 202, {"job": f"hydrate/{db}/{table}", "state": "admitting"}, None
+
+    def _cancel(self, db: str, table: str):
+        """DELETE a table's load: a running one stops before committing what it
+        holds; a stopped one stays stopped and is offered no more; an ended
+        one's record is cleared."""
+        self.cancels.append((db, table))
+        record = self.load_records.get((db, table))
+        if record is None:
+            return 404, {"error": "no load of this table"}
+        if record["state"] in ("admitting", "pending", "running", "cancelling", "stopped"):
+            self._held.pop((db, table), None)
+            was = record["state"]
+            record["state"] = "stopped"
+            return 202, {"job": f"hydrate/{db}/{table}", "state": "stopped" if was == "stopped" else "cancelling"}
+        del self.load_records[(db, table)]
+        return 200, {}
 
     def _load_record(self, db: str, table: str):
         """A table's load record; an earlier load's while `stale_load_reads` lasts."""

@@ -72,6 +72,8 @@ CHAT = "chat"
 SUPERSEDED = "superseded_ms"
 SUPERSEDED_BY = "superseded_by"
 PRIOR_ROW_ID = "prior_row_id"
+# Which chunk of a long message a `conversations` row holds (chunks.py).
+CHUNK = "chunk"
 
 MEMORY_SCHEMA = [
     {"name": ROW_ID, "type": "utf8"},
@@ -131,7 +133,7 @@ CONVERSATIONS_SCHEMA = [
     {"name": "profile", "type": "utf8"},
     {"name": "platform", "type": "utf8"},
     {"name": "created_ms", "type": "i64"},
-    {"name": "chunk", "type": "i64"},           # which chunk of a long message (chunks.py); 0 or null for the first
+    {"name": CHUNK, "type": "i64"},             # which chunk of a long message (chunks.py); 0 or null for the first
     {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["content", "tool_result"], "nullable": False},
 ]
 CONVERSATIONS_INDEXES = {"fts": ["content", "tool_result"]}
@@ -209,6 +211,21 @@ CLOUD_ONLY = {FORGOTTEN: (FORGOTTEN_SCHEMA, FORGOTTEN_INDEXES)}
 # profile's, a personal scheduled job's, a chat a personal job's output went to.
 PERSONAL = (MEMORY, CONVERSATIONS, TRACES, HISTORY)
 PERSONAL_TABLES = {t: TEAM_TABLES[t] for t in PERSONAL}
+# Columns a table made by an earlier version may lack, and that are never
+# added to it by a schema change: the platform adds a column the first time
+# an append carries it, typed from its values, with no more than the key's
+# write access, where a schema change takes a key that may manage the
+# database. Rows without one read it as null. `chunk` is carried only by a
+# long message's chunks, so a table without it takes every other row as before.
+ADDED_BY_APPEND = {CONVERSATIONS: (CHUNK,)}
+
+
+def _missing(table: str, schema: list[dict], have: set[str]) -> list[dict]:
+    """The columns of `schema` a cloud table with columns `have` lacks and
+    needs added before rows go to it: never its embedding column (made with
+    the table, or never), nor one an append adds (ADDED_BY_APPEND)."""
+    by_append = ADDED_BY_APPEND.get(table, ())
+    return [f for f in schema if f["type"] != "embedding" and f["name"] not in have and f["name"] not in by_append]
 
 
 def sql_string(value: str) -> str:
@@ -237,7 +254,8 @@ def ensure_all(client: InfinoClient, database: str, personal: bool = False) -> N
     it as null). When the platform refuses that - a key that may not manage
     the database - the table is refused by name, and the mirror pushes
     nothing to the database until it is fixed: every row stays on this
-    machine meanwhile."""
+    machine meanwhile. A column an append adds (ADDED_BY_APPEND) is never
+    asked for: it holds up nothing, whatever the key may do."""
     client.ensure_database(database)
     for table, (schema, indexes) in (PERSONAL_TABLES if personal else TEAM_TABLES).items():
         if table in OPTIONAL:
@@ -251,8 +269,7 @@ def ensure_all(client: InfinoClient, database: str, personal: bool = False) -> N
             logger.warning("infino: %s.%s is made without its embedding column, so it is searched by keyword "
                            "only: %s", database, table, e)
             client.ensure_table(database, table, keyword_only(schema), indexes)
-        have = set(client.column_names(database, table))
-        missing = [f for f in schema if f["type"] != "embedding" and f["name"] not in have]
+        missing = _missing(table, schema, set(client.column_names(database, table)))
         if not missing:
             continue
         try:
@@ -280,8 +297,7 @@ def ensure_optional(client: InfinoClient, database: str, table: str) -> None:
         logger.warning("infino: %s.%s is made without its embedding column, so it is searched by keyword "
                        "only: %s", database, table, e)
         client.ensure_table(database, table, keyword_only(schema), indexes)
-    have = set(client.column_names(database, table))
-    missing = [f for f in schema if f["type"] != "embedding" and f["name"] not in have]
+    missing = _missing(table, schema, set(client.column_names(database, table)))
     if missing:
         try:
             client.add_columns(database, table, [{"name": f["name"], "type": f["type"], "nullable": True}

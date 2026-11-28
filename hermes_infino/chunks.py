@@ -33,7 +33,7 @@ from . import tables
 logger = logging.getLogger(__name__)
 
 # The column numbering a row's chunks.
-CHUNK_COLUMN = "chunk"
+CHUNK_COLUMN = tables.CHUNK
 # The columns of each table whose long values go as chunks, and the file name
 # that has the chunker cut each as that kind of text: an agent's message as
 # markdown (at its headings), a tool's result as plain text (line windows).
