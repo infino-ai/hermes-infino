@@ -182,7 +182,7 @@ def test_the_setting_has_the_cloud_embed_conversations_and_traces(home, platform
         assert embedding["source"] == source
 
 
-def test_a_platform_that_cannot_embed_gets_keyword_only_conversations(home, platform, tmp_path):
+def test_a_platform_that_cannot_embed_gets_tables_this_machine_embeds(home, platform, tmp_path):
     platform.no_embedding_server = True
     state = config.state_dir(tmp_path)
     team, personal = LocalStore.under(state), LocalStore.under(state, PERSONAL_DB_DIR)
@@ -192,6 +192,11 @@ def test_a_platform_that_cannot_embed_gets_keyword_only_conversations(home, plat
     m.ensure_cloud_tables()
     for table in (tables.MEMORY, tables.HISTORY, tables.CONVERSATIONS, tables.TRACES, tables.SKILLS):
         assert all(f["type"] != "embedding" for f in platform.schemas[(TEAM_DB, table)])
+    for table in (tables.MEMORY, tables.HISTORY, tables.SKILLS):
+        assert tables.LOCAL_EMBEDDING_COLUMN in {f["name"] for f in platform.schemas[(TEAM_DB, table)]}
+    for table in tables.TRANSCRIPTS:  # keyword only unless INFINO_EMBED_TRANSCRIPTS
+        assert tables.LOCAL_EMBEDDING_COLUMN not in {f["name"] for f in platform.schemas[(TEAM_DB, table)]}
+    assert m.embedded_here == {(TEAM_DB, t) for t in (tables.MEMORY, tables.HISTORY, tables.SKILLS)}
 
 
 def test_the_client_chunker_runs_the_clients_chunk_command(tmp_path):

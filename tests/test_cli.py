@@ -112,12 +112,12 @@ def test_status_says_the_cloud_searches_memory_by_vector(home, platform, tmp_pat
     assert "memory search  keyword and vector (the cloud embeds memories)" in out
 
 
-def test_status_says_when_the_cloud_searches_memory_by_keyword_only(home, platform, tmp_path, capsys):
-    # An account the platform gives no embeddings: `memory` is made without its
-    # embedding column, and status must not claim the cloud embeds.
+def test_status_says_when_this_machine_embeds_for_the_cloud(home, platform, tmp_path, capsys):
+    # An account the platform gives no embeddings: `memory` is made with the
+    # column this machine fills, and status must not claim the cloud embeds.
     platform.no_embedder = True
     out = _status_after_a_sync(tmp_path, platform, capsys)
-    assert "memory search  keyword only" in out
+    assert "memory search  keyword and vector (this machine embeds memories" in out
     assert "the cloud embeds" not in out
 
 

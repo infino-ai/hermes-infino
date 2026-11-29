@@ -177,10 +177,9 @@ def _status(args) -> int:
 def _cloud_memory_search(settings) -> str:
     """How the cloud searches the team's `memory`, as `status` says it. The
     platform fills an embedding column only for an account it gives
-    embeddings to; for any other, `memory` is made without one
-    (tables.ensure_all) and recall there matches words, not meaning. Only
-    the cloud knows which, so this asks it; `status` still answers when the
-    cloud cannot."""
+    embeddings to; for any other, `memory` is made with one this machine
+    fills (tables.ensure_all). Only the cloud knows which, so this asks it;
+    `status` still answers when the cloud cannot."""
     from . import tables
 
     try:
@@ -196,8 +195,11 @@ def _cloud_memory_search(settings) -> str:
         return f"unknown (could not reach the platform: {e})"
     if tables.EMBEDDING_COLUMN in names:
         return "keyword and vector (the cloud embeds memories)"
-    return ("keyword only: the platform gave this account no embeddings when the table was made, so recall "
-            "matches a memory's words, not its meaning")
+    if tables.LOCAL_EMBEDDING_COLUMN in names:
+        return ("keyword and vector (this machine embeds memories: the platform gave this account no embeddings "
+                "when the table was made)")
+    return ("keyword only: the table was made without an embedding column, so recall matches a memory's words, "
+            "not its meaning")
 
 
 def _refused(b) -> str:

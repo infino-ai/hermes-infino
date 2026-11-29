@@ -95,6 +95,9 @@ class Backend:
         self.local = LocalStore.under(state)
         self.personal = LocalStore.under(state, PERSONAL_DB_DIR)
         self.mirror = Mirror(settings, self.local, self.personal) if settings.signed_in else None
+        if self.mirror is not None:
+            # Rows waiting for the local model go once it is loaded.
+            self.mirror.when_model_ready = lambda: self.schedule_sync(delay_s=0)
         self._timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
         self._last_write = 0.0
@@ -130,8 +133,10 @@ class Backend:
 
     def catch_up(self) -> None:
         """What may take a while, after the local tables exist: signed in, the
-        cloud tables and a sync; in local mode, the model's load (in the
-        background) and then the memories saved without a vector. The sync
+        cloud tables and a sync, and where the platform embeds nothing for the
+        account, the model's load (in the background) and another sync once
+        it is ready, since those tables' rows wait for it; in local mode, the
+        model's load and then the memories saved without a vector. The sync
         starts even when a cloud database could not be made right: the other
         database's rows go, and a failed sync is tried again by itself."""
         if self.mirror is not None:
@@ -141,6 +146,8 @@ class Backend:
                 self.mirror.ensure_cloud_tables()
             finally:
                 self.schedule_sync(delay_s=0)
+                if self.mirror.embedded_here:
+                    embed.load_in_background(self.mirror.when_model_ready)
             return
         embed.load_in_background(self._backfill_vectors)
 
@@ -816,8 +823,9 @@ MAX_HISTORY_CHAIN = 100
 REPLACED_JOIN = ENTRY_DELIMITER
 
 # Columns a superseded copy does not carry over from the row it copies: its
-# own id and commit stamp are its own, and a search's score is not a column.
-_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, "score")
+# own id and commit stamp are its own, a search's score is not a column, and
+# an embedding is made again from the copy where it goes.
+_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, tables.LOCAL_EMBEDDING_COLUMN, "score")
 
 
 def _superseded_copy(row: dict, superseded_ms: int, superseded_by: str) -> dict:

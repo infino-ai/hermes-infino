@@ -40,6 +40,13 @@ rows, and the sync says why. Each database is
 apart: one that is not right holds up only its own sources, never the other
 database's, nor the forgets to it.
 
+Where the platform embeds nothing for the account (a trial account), each
+table is made with `local_embedding` (`tables.locally_embedded`), and this
+machine fills it with its own model (`embed.py`) as rows go up. Until the
+model is loaded (in the background; offline on first use it cannot be) such
+a table's rows wait here, and its mark with them: a row goes up embedded or
+not at all, since the engine allows no null vector.
+
 A batch whose append was never answered may still have reached the cloud (a
 timeout after the platform committed it, or a process killed mid-append). A
 note is written before each append, naming its source with every other one
@@ -114,9 +121,9 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
-from . import chunks, config, recall, tables
+from . import chunks, config, embed, recall, tables
 from .client import (LANDED_LOAD_STATES, LIVE_LOAD_STATES, STOPPED_LOAD_STATE, InfinoClient, InfinoError,
                      LoadBusy, LoadFailed, LoadsUnsupported)
 from .local import LATE_COMMITS_FILE, LocalStore, append_line
@@ -312,6 +319,16 @@ class Source:
     database: str        # the cloud database it goes to
 
 
+def _embedded(table: str, rows: list[dict], model: embed.Embedder) -> list[dict]:
+    """`rows` with LOCAL_EMBEDDING_COLUMN filled by the local model, from the
+    columns the platform would embed (`tables.embedding_text`): a chunk of a
+    long message from its own chunk of each."""
+    if not rows:
+        return rows
+    vectors = model([tables.embedding_text(table, r) for r in rows])
+    return [{**r, tables.LOCAL_EMBEDDING_COLUMN: list(v)} for r, v in zip(rows, vectors)]
+
+
 class Mirror:
     """The cloud side of one signed-in profile."""
 
@@ -345,6 +362,11 @@ class Mirror:
         # Optional tables that are there but lack a column this version writes,
         # which the key may not add: their rows stay here; the cloud's are read.
         self._optional_outdated: set[tuple[str, str]] = set()
+        # The (database, table)s this machine embeds for: the platform embeds
+        # nothing there (tables.LOCAL_EMBEDDING_COLUMN).
+        self.embedded_here: set[tuple[str, str]] = set()
+        # Called once the local model is loaded, while rows wait for it.
+        self.when_model_ready: Optional[Callable[[], None]] = None
 
     # -- where rows go -------------------------------------------------------
 
@@ -384,8 +406,9 @@ class Mirror:
         failures: dict[str, Exception] = {}
         for database, personal in databases:
             try:
-                tables.ensure_all(self.client, database, personal=personal,
-                                  embed_transcripts=self.settings.embed_transcripts)
+                for table in tables.ensure_all(self.client, database, personal=personal,
+                                               embed_transcripts=self.settings.embed_transcripts):
+                    self.embedded_here.add((database, table))
                 self._drop_lost_marks(database)
             except Exception as e:
                 logger.warning("infino: nothing goes to %s until its tables are right (tried again in %d s): %s",
@@ -431,7 +454,8 @@ class Mirror:
         if failed is not None and time.monotonic() - failed < ENSURE_RETRY_S:
             return False
         try:
-            tables.ensure_optional(self.client, database, table)
+            if tables.ensure_optional(self.client, database, table):
+                self.embedded_here.add(key)
         except Exception as e:
             if isinstance(e, tables.OutdatedTable):
                 # There, but without a column this version writes, which this key
@@ -751,6 +775,15 @@ class Mirror:
                     continue  # its rows stay here, and its mark where it is, until its tables are right
                 if src.table in tables.OPTIONAL and not self._optional_made(src.database, src.table):
                     continue  # this table's rows stay here until it is made; the others go on
+                model = None
+                if (src.database, src.table) in self.embedded_here:
+                    model = embed.ready()
+                    if model is None:
+                        # Its rows go up embedded or not at all: they wait for the
+                        # model, which the backend loads and then syncs again.
+                        embed.load_in_background(self.when_model_ready)
+                        logger.info("infino: %s waits for the local model, which embeds its rows", src.mark)
+                        continue
                 pending = loads.get(src.mark)
                 if pending is not None:
                     # A load an earlier sync left: nothing more of this source
@@ -803,6 +836,8 @@ class Mirror:
                         send, partial = (self._not_in_cloud(src, out) if out and (check or (upto and first <= upto))
                                          else (out, []))
                         check = False
+                        if model is not None:
+                            send = _embedded(src.table, send, model)
                         # The note names every source still unsure, not this one
                         # alone: a sync killed before the answer leaves them all.
                         # And it re-checks this one up to the batch's last row: a
