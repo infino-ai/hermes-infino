@@ -159,10 +159,25 @@ def test_a_conversations_table_from_before_chunks_takes_them_from_a_key_that_may
     assert [r[tables.ROW_ID] for r in platform.rows(TEAM_DB, tables.MEMORY)] == ["m1"]
 
 
-def test_every_text_table_is_embedded_in_the_cloud(m, platform):
+def test_conversations_and_traces_are_keyword_only_unless_the_setting_embeds_them(m, platform):
     for table, source in ((tables.MEMORY, ["content"]), (tables.HISTORY, ["content"]),
-                          (tables.CONVERSATIONS, ["content", "tool_result"]), (tables.TRACES, ["args", "result"]),
                           (tables.SKILLS, ["description", "content"])):
+        [embedding] = [f for f in platform.schemas[(TEAM_DB, table)] if f["type"] == "embedding"]
+        assert embedding["source"] == source
+    for table in (tables.CONVERSATIONS, tables.TRACES):
+        assert all(f["type"] != "embedding" for f in platform.schemas[(TEAM_DB, table)])
+
+
+def test_the_setting_has_the_cloud_embed_conversations_and_traces(home, platform, tmp_path):
+    home.setenv("INFINO_EMBED_TRANSCRIPTS", "on")
+    state = config.state_dir(tmp_path)
+    team, personal = LocalStore.under(state), LocalStore.under(state, PERSONAL_DB_DIR)
+    team.ensure_tables(with_vectors=False)
+    personal.ensure_tables(with_vectors=False, only=tables.PERSONAL)
+    m = Mirror(sign_in(tmp_path, platform), team, personal)
+    assert m.settings.embed_transcripts
+    m.ensure_cloud_tables()
+    for table, source in ((tables.CONVERSATIONS, ["content", "tool_result"]), (tables.TRACES, ["args", "result"])):
         [embedding] = [f for f in platform.schemas[(TEAM_DB, table)] if f["type"] == "embedding"]
         assert embedding["source"] == source
 

@@ -384,7 +384,8 @@ class Mirror:
         failures: dict[str, Exception] = {}
         for database, personal in databases:
             try:
-                tables.ensure_all(self.client, database, personal=personal)
+                tables.ensure_all(self.client, database, personal=personal,
+                                  embed_transcripts=self.settings.embed_transcripts)
                 self._drop_lost_marks(database)
             except Exception as e:
                 logger.warning("infino: nothing goes to %s until its tables are right (tried again in %d s): %s",

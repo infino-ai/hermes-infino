@@ -7,11 +7,12 @@ everything the team's agents remember, say, do and share.
 - `conversations`: every message of every session, with the tool calls an
   assistant message made and each tool's result in their own columns, so
   the facts read from `content` come from what people and agents said, not
-  from tool plumbing, while the results stay searchable. In the cloud the
-  platform embeds `content` and `tool_result`, and a long one goes as chunks
-  (`chunks.py`): rows sharing the message's `row_id`, numbered by `chunk`.
-- `traces`: every model call and tool call; in the cloud the platform embeds
-  each call's `args` and `result`.
+  from tool plumbing, while the results stay searchable. In the cloud a
+  long one goes as chunks (`chunks.py`): rows sharing the message's
+  `row_id`, numbered by `chunk`; with INFINO_EMBED_TRANSCRIPTS on, the
+  platform embeds `content` and `tool_result`.
+- `traces`: every model call and tool call; with INFINO_EMBED_TRANSCRIPTS on,
+  the platform embeds each call's `args` and `result` in the cloud.
 - `skills`: the team's shared skills, one row per published version.
 - `forgotten`: the ids of the rows a forget deleted from the cloud, so a
   machine whose rows a teammate forgot, every one, can tell that from a
@@ -177,6 +178,12 @@ SKILLS_SCHEMA = [
 ]
 SKILLS_INDEXES = {"fts": ["description", "content"]}
 
+# The tables embedded only with INFINO_EMBED_TRANSCRIPTS on (config): by far
+# the largest, every message and tool result, whose embedding load grows with
+# every turn, and whose sync an embedding outage would hold up. Off, they are
+# made keyword-only. A table keeps the kind it was made with.
+TRANSCRIPTS = (CONVERSATIONS, TRACES)
+
 # `memory` without the embedding column, where the platform cannot fill one:
 # a deployment with no embedding server (create_table answers 400), or an
 # account it gives none (403). Recall is then keyword-only, and so are
@@ -243,7 +250,8 @@ class OutdatedTable(Exception):
     """A cloud table lacks a column this version writes, and it could not be added."""
 
 
-def ensure_all(client: InfinoClient, database: str, personal: bool = False) -> None:
+def ensure_all(client: InfinoClient, database: str, personal: bool = False,
+               embed_transcripts: bool = False) -> None:
     """Create the database and its tables unless they exist. Where the
     platform cannot fill an embedding column (no embedding server on the
     deployment, or none for the account), `memory` is created keyword-only.
@@ -255,11 +263,16 @@ def ensure_all(client: InfinoClient, database: str, personal: bool = False) -> N
     the database - the table is refused by name, and the mirror pushes
     nothing to the database until it is fixed: every row stays on this
     machine meanwhile. A column an append adds (ADDED_BY_APPEND) is never
-    asked for: it holds up nothing, whatever the key may do."""
+    asked for: it holds up nothing, whatever the key may do.
+
+    TRANSCRIPTS are made keyword-only unless `embed_transcripts`
+    (INFINO_EMBED_TRANSCRIPTS); one already made keeps its kind."""
     client.ensure_database(database)
     for table, (schema, indexes) in (PERSONAL_TABLES if personal else TEAM_TABLES).items():
         if table in OPTIONAL:
             continue  # made on its own (ensure_optional): it never holds up these
+        if table in TRANSCRIPTS and not embed_transcripts:
+            schema = keyword_only(schema)
         try:
             client.ensure_table(database, table, schema, indexes)
         except InfinoError as e:
