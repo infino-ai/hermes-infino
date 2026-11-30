@@ -1004,29 +1004,32 @@ class InfinoMemoryProvider(MemoryProvider):
                 self._take_out_of_files(home, written)
 
     def _take_out_of_files(self, home: Path, written: dict[str, dict[str, list[str]]]) -> None:
-        """Take out of Hermes's built-in memory files the entries that are not
-        the owner's: a MEMORY.md entry a group chat's turn wrote, once a row
-        keeps it for that chat (_kept_for), and a USER.md entry any turn that
-        was not the owner's own wrote, which no row keeps as the owner's.
-        Hermes puts both files in the prompt of every session of the profile,
-        in every chat, so an entry left there reaches the chats and the person
-        it is not for; the row is what that chat recalls it from. A MEMORY.md
-        entry a turn outside any group chat wrote is the team's and stays.
-        `written` is builtin.writers; call it holding builtin.lock."""
+        """Take out of Hermes's built-in memory files the entries a group
+        chat's turn wrote, once a row keeps each for that chat: a MEMORY.md
+        entry (_kept_for), and a USER.md entry about whoever said it there
+        (`on_memory_write`). Hermes puts both files in the prompt of every
+        session of the profile, in every chat, so an entry left there reaches
+        the chats and the person it is not for; the row is what that chat
+        recalls it from. Nothing else leaves a file: an entry no turn noted
+        (a hand edit, the owner's own session), one whose writer cannot be
+        told (chats.UNATTRIBUTED: a note of writers damaged or begun again),
+        one a turn outside any group chat wrote (the team's), and one no row
+        keeps for its chat (a member's fact Hermes's background review saved,
+        or the owner's own in a group that lets them write it), whose only
+        copy the file is. `written` is builtin.writers; call it holding
+        builtin.lock."""
         assert self._backend is not None
         wanted: dict[str, list[str]] = {}
         for target in builtin.FILES:
             noted = written.get(target) or {}
             for entry in builtin.read_entries(home, target) or ():
-                chat_keys = noted.get(entry)
-                if chat_keys is None:
-                    continue  # the owner's: a hand edit, or written in their own session
-                if target == "memory":
-                    chat = self._kept_for(frozenset(chat_keys))
-                    if not chat.key or not self._backend.has_memory(
-                            self._mirrored_row(target, _clip(scrub(entry)), chat)):
-                        continue
-                wanted.setdefault(target, []).append(entry)
+                chat_keys = frozenset(noted.get(entry) or ()) - {""}
+                if not chat_keys or chats.UNATTRIBUTED in chat_keys:
+                    continue
+                kept = (self._backend.has_memory(self._mirrored_row(target, _clip(scrub(entry)), self._kept_for(chat_keys)))
+                        if target == "memory" else self._backend.keeps_user_entry(_clip(scrub(entry)), chat_keys))
+                if kept:
+                    wanted.setdefault(target, []).append(entry)
         if not wanted:
             return
         try:

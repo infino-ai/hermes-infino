@@ -7,6 +7,7 @@ from __future__ import annotations
 import fcntl
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -281,18 +282,75 @@ def test_a_groups_entry_leaves_memory_md_once_its_row_keeps_it(home, tmp_path, m
         assert "Acme" not in provider.prefetch("Acme deal")
 
 
-def test_a_user_md_entry_a_group_member_wrote_leaves_the_owners_file(home, tmp_path, monkeypatch):
+def test_a_user_md_entry_a_group_member_saved_leaves_the_owners_file_and_stays_the_groups(home, tmp_path,
+                                                                                         monkeypatch):
     # USER.md is what the agent knows of its owner: a member's "I am vegetarian"
-    # left there makes the owner vegetarian in every chat.
+    # left there makes the owner vegetarian in every chat. The group keeps it.
     hermes_dispatch(monkeypatch)
     write_file(tmp_path, "user", ["prefers short answers"])  # the owner's
-    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
-    a_review_saves("g1", "user", "is vegetarian")
+    mgr, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    assert agent_tool_call("g1", "memory", {"action": "add", "target": "user", "content": "is vegetarian"},
+                           manager=mgr, platform="telegram")["success"]
+    turn(bot, 2)
+    assert builtin.read_entries(tmp_path, "user") == ["prefers short answers"]
+    assert all("vegetarian" not in r["content"] for r in personal_rows(tmp_path))
+    assert "vegetarian" in bot.prefetch("vegetarian")
     in_session(monkeypatch, {})
     _, at_the_terminal = make_manager(tmp_path, session_id="cli")
     turn(at_the_terminal)
+    assert "vegetarian" not in at_the_terminal.prefetch("vegetarian")
+
+
+def test_a_member_fact_no_row_keeps_stays_in_user_md(home, tmp_path, monkeypatch):
+    # Hermes's background review saves it with no provider to tell: the file is its only copy.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "user", "is allergic to peanuts")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert builtin.read_entries(tmp_path, "user") == ["is allergic to peanuts"]
+
+
+def test_the_owners_user_md_entry_in_a_group_that_lets_them_write_it_stays(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    home.setenv("INFINO_PERSONAL_PROFILE", "on")
+    in_session(monkeypatch, GROUP, binding=SimpleNamespace(owner_writes=True))
+    mgr, bot = make_manager(tmp_path, platform="telegram", session_id="g1")
+    mgr.on_turn_start(1, "remember this about me")
+    assert agent_tool_call("g1", "memory", {"action": "add", "target": "user", "content": "works from Pune"},
+                           manager=mgr, platform="telegram")["success"]
+    turn(bot)
+    assert builtin.read_entries(tmp_path, "user") == ["works from Pune"]
+
+
+def test_entries_whose_writer_cannot_be_told_stay_in_the_files_and_the_owners_rows(home, tmp_path, monkeypatch):
+    # A damaged note of writers takes every entry the files hold as no one's (UNATTRIBUTED).
+    home.setenv("INFINO_AUTHOR", "dana")
+    write_file(tmp_path, "user", ["prefers short answers"])
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])
+    note = config.state_dir(tmp_path) / builtin.WRITERS
+    note.write_text("{not json")
+    turn(at_the_terminal, 2)
+    turn(at_the_terminal, 3)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
     assert builtin.read_entries(tmp_path, "user") == ["prefers short answers"]
-    assert all("vegetarian" not in r["content"] for r in personal_rows(tmp_path))
+    assert [r["content"] for r in personal_rows(tmp_path)] == ["About dana: prefers short answers"]
+
+
+def test_a_row_kept_for_no_ones_chat_leaves_with_its_line(home, tmp_path, monkeypatch):
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])
+    note = config.state_dir(tmp_path) / builtin.WRITERS
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("{not json")
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert [r["chat"] for r in local_rows(tmp_path, tables.MEMORY)] == [chats.UNATTRIBUTED]
+    write_file(tmp_path, "memory", [])  # removed by hand
+    turn(at_the_terminal, 2)
+    assert local_rows(tmp_path, tables.MEMORY) == []
 
 
 def test_a_memory_md_entry_a_turn_outside_any_group_wrote_stays_in_the_file(home, tmp_path, monkeypatch):
