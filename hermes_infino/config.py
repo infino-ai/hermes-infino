@@ -39,6 +39,9 @@ first.
                              (default `infino`), whose instructions this plugin
                              hands the model; read from the environment only,
                              since it names the config block
+- INFINO_CLIENT              the Infino client's `dist/cli.js`, which runs the Infino
+                             tools and, with its `chunk` command, cuts long
+                             conversation text into chunks before it goes to the cloud
 - INFINO_TEAM_SKILLS         `off` stops this profile loading the skills its
                              teammates publish (default on)
 - INFINO_RANK_RECALL         `on` has the cloud rank what recall shows: each
@@ -46,6 +49,14 @@ first.
                              question, and the platform's triage pass - a
                              model - reads the text of the memories it grades
                              (default off; signed in only)
+- INFINO_EMBED_TRANSCRIPTS   `on` has the cloud's `conversations` and `traces`
+                             made with an embedding column, so they are found
+                             by meaning as well as by their words (default
+                             off: keyword only). Decided when each table is
+                             made, by the first machine that syncs to it: the
+                             largest tables by far, embedding every message
+                             and tool result, and an embedding outage holds
+                             up their sync
 - INFINO_PERSONAL_PROFILE    `on` makes this profile's conversations and traces
                              personal: kept in the personal database, or on
                              this machine, never the team's (default off). Any
@@ -108,9 +119,11 @@ AUTHOR_ENV = "INFINO_AUTHOR"
 MCP_SERVER_ENV = "INFINO_MCP_SERVER"
 TEAM_SKILLS_ENV = "INFINO_TEAM_SKILLS"
 RANK_RECALL_ENV = "INFINO_RANK_RECALL"
+EMBED_TRANSCRIPTS_ENV = "INFINO_EMBED_TRANSCRIPTS"
 PERSONAL_PROFILE_ENV = "INFINO_PERSONAL_PROFILE"
 PERSONAL_JOBS_ENV = "INFINO_PERSONAL_JOBS"
 OWNER_ROUTES_ENV = "INFINO_OWNER_ROUTES"
+CLIENT_ENV = "INFINO_CLIENT"
 
 DEFAULT_MCP_SERVER = "infino"
 # The settings a sign-in holds. The config block or the environment may set
@@ -276,12 +289,16 @@ class Settings:
     # Whether recall asks the cloud to rank memories for the turn's message:
     # a model reads the memories' text, so it is the person's choice to make.
     rank_recall: bool = False
+    # Whether the cloud's conversations and traces are made with an embedding column.
+    embed_transcripts: bool = False
     # Whether every conversation and trace of this profile is personal.
     personal_profile: bool = False
     # The scheduled jobs (ids or names) whose runs and delivered output are personal.
     personal_jobs: tuple[str, ...] = ()
     # The webhook routes whose turns are the owner's own (on a personal profile only).
     owner_routes: tuple[str, ...] = ()
+    # The Infino client's `dist/cli.js`, whose `chunk` command cuts long text.
+    client: str = ""
 
     @property
     def signed_in(self) -> bool:
@@ -418,9 +435,11 @@ def load(home_dir: Optional[Path] = None, *, from_config: bool = True) -> Settin
         source=team_from if team_from == key_from else "+".join(w for w in (team_from, key_from) if w),
         team_skills=pick(TEAM_SKILLS_ENV)[0].lower() not in OFF_VALUES,
         rank_recall=pick(RANK_RECALL_ENV)[0].lower() in ON_VALUES,
+        embed_transcripts=pick(EMBED_TRANSCRIPTS_ENV)[0].lower() in ON_VALUES,
         personal_profile=_personal_profile(home_dir, pick(PERSONAL_PROFILE_ENV)[0]),
         personal_jobs=_names(pick(PERSONAL_JOBS_ENV)[0]),
         owner_routes=_names(pick(OWNER_ROUTES_ENV)[0]),
+        client=pick(CLIENT_ENV)[0],
     )
 
 
@@ -483,6 +502,13 @@ def config_schema() -> list[dict]:
                            "grades); off: recall is the plain search",
             "default": "off",
             "env_var": RANK_RECALL_ENV,
+        },
+        {
+            "key": "embed_transcripts",
+            "description": "on: the cloud embeds conversations and traces, found by meaning too (decided when "
+                           "each table is made); off: keyword search only",
+            "default": "off",
+            "env_var": EMBED_TRANSCRIPTS_ENV,
         },
         {
             "key": "personal_profile",

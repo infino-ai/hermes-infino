@@ -38,6 +38,9 @@ optional_env:
   - name: INFINO_RANK_RECALL
     description: "on: the cloud ranks recall for each turn's message; a model reads the memories it grades (default off)"
     password: false
+  - name: INFINO_EMBED_TRANSCRIPTS
+    description: "on: the cloud embeds conversations and traces too, decided when each table is made (default off: keyword search)"
+    password: false
   - name: INFINO_PERSONAL_PROFILE
     description: "on: this profile's conversations and traces are personal, never the team's (default off)"
     password: false
