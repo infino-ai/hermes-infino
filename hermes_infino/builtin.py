@@ -422,6 +422,25 @@ def note_writers(state_dir: Path, home: Path, target: str, entries: list[str], c
         _write_writers(state_dir, notes)
 
 
+def drop_writers(state_dir: Path, home: Path, taken_out: dict[str, list[str]]) -> None:
+    """Drop the notes of entries taken out of their files (target -> entries):
+    the row that keeps each for its chat has what the note said, and a note
+    left behind would take a later entry of the same text, the owner's own,
+    for that chat's. An entry its file holds again (written once more since)
+    keeps its note. Raises when the note cannot be read or written."""
+    with lock(state_dir, WRITERS_LOCK, WRITERS_LOCK_WAIT_S):
+        notes, changed = _read_writers(state_dir, home)
+        for target, entries in taken_out.items():
+            held = set(read_entries(home, target) or ())
+            noted = notes.get(target, {})
+            for entry in entries:
+                if entry not in held and entry in noted:
+                    del noted[entry]
+                    changed = True
+        if changed:
+            _write_writers(state_dir, notes)
+
+
 def writers(state_dir: Path, home: Path) -> dict[str, dict[str, list[str]]]:
     """The noted writers of the memory files' entries: target -> entry -> the
     group chats of the turns that wrote it ([] for none). Notes of entries no

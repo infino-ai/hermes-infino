@@ -450,12 +450,15 @@ class Backend:
         A row kept for a group chat is not one of them: its entry is taken out
         of the file once the row keeps it (Provider._take_out_of_files), so
         the file no longer says whether it stands. A row kept for a writer
-        no one can tell (chats.UNATTRIBUTED, alone or among others) is: its
-        entry stays in the file, and leaves the table when it leaves the file."""
+        no one can tell (chats.UNATTRIBUTED) or for several chats together
+        (CHATS_JOIN) is: its entry stays in the file, and leaves the table
+        when it leaves the file."""
         unattributed = tables.sql_string(f"%{UNATTRIBUTED}%")
+        several = tables.sql_string(f"%{CHATS_JOIN}%")
         sql = (f"SELECT {tables.ROW_ID}, content FROM {tables.MEMORY} "
                f"WHERE origin = {tables.sql_string('builtin:' + target)} "
-               f"AND ({tables.chat_predicate(('',))} OR {tables.CHAT} LIKE {unattributed})")
+               f"AND ({tables.chat_predicate(('',))} OR {tables.CHAT} LIKE {unattributed} "
+               f"OR {tables.CHAT} LIKE {several})")
         return ([(False, r) for r in self.local.query_sql(sql)]
                 + [(True, r) for r in self.personal.query_sql(sql)])
 

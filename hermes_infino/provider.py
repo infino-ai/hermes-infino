@@ -1010,10 +1010,13 @@ class InfinoMemoryProvider(MemoryProvider):
         (`on_memory_write`). Hermes puts both files in the prompt of every
         session of the profile, in every chat, so an entry left there reaches
         the chats and the person it is not for; the row is what that chat
-        recalls it from. Nothing else leaves a file: an entry no turn noted
-        (a hand edit, the owner's own session), one whose writer cannot be
-        told (chats.UNATTRIBUTED: a note of writers damaged or begun again),
-        one a turn outside any group chat wrote (the team's), and one no row
+        recalls it from, and the entry's note of writers is dropped, so a later
+        entry of the same text (the owner's own) is not taken for that chat's.
+        Nothing else leaves a file: an entry no turn noted (a hand edit, the
+        owner's own session), one whose writer cannot be told
+        (chats.UNATTRIBUTED: a note of writers damaged or begun again), one a
+        turn outside any group chat wrote (the team's), one several group
+        chats wrote (kept for them together, which no chat recalls), and one no row
         keeps for its chat (a member's fact Hermes's background review saved,
         or the owner's own in a group that lets them write it), whose only
         copy the file is. `written` is builtin.writers; call it holding
@@ -1024,8 +1027,8 @@ class InfinoMemoryProvider(MemoryProvider):
             noted = written.get(target) or {}
             for entry in builtin.read_entries(home, target) or ():
                 chat_keys = frozenset(noted.get(entry) or ()) - {""}
-                if not chat_keys or chats.UNATTRIBUTED in chat_keys:
-                    continue
+                if len(chat_keys) != 1 or chats.UNATTRIBUTED in chat_keys:
+                    continue  # no group chat's, no one's, or several chats' (recalled in none of them)
                 kept = (self._backend.has_memory(self._mirrored_row(target, _clip(scrub(entry)), self._kept_for(chat_keys)))
                         if target == "memory" else self._backend.keeps_user_entry(_clip(scrub(entry)), chat_keys))
                 if kept:
@@ -1039,6 +1042,10 @@ class InfinoMemoryProvider(MemoryProvider):
             return
         if removed:
             logger.info("infino: took %d entries that are not the owner's out of the built-in memory files", removed)
+        try:
+            builtin.drop_writers(config.state_dir(self._settings.home), home, wanted)
+        except Exception as e:  # kept: the next comparison drops it
+            logger.warning("infino: could not drop the notes of the entries taken out of the memory files: %s", e)
 
     def sync_turn(
         self,
