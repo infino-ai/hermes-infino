@@ -817,8 +817,8 @@ def test_the_state_file_is_replaced_whole(m, platform):
     m.local.append(tables.MEMORY, [{"content": "x"}])
     m.sync(wait=True)
     state = json.loads((m.dir / mirror.STATE_FILE).read_text())
-    assert set(state) == {"marks", "last_error", "in_flight", "recheck", "at_ms"}
-    assert state["in_flight"] == [] and state["last_error"] == ""
+    assert set(state) == {"marks", "last_error", "in_flight", "recheck", "loads", "at_ms"}
+    assert state["in_flight"] == [] and state["last_error"] == "" and state["loads"] == {}
     assert not (m.dir / "mirror.tmp").exists()
 
 
