@@ -609,3 +609,65 @@ def test_a_personal_profiles_dm_user_entry_is_its_owners(env, platform, tmp_path
     assert wait_for(lambda: len(platform.rows(PERSONAL_DB, tables.MEMORY)) == 1)
     [row] = platform.rows(PERSONAL_DB, tables.MEMORY)
     assert (row["content"], row["author"]) == ("About dana: works from Lisbon", "dana")
+
+
+def test_a_note_made_since_the_comparison_read_it_keeps_its_entry_in_the_file(tmp_path):
+    # Another session's turn saves the same entry while the comparison runs:
+    # its write is in flight, and the comparison has not seen it.
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    seen = builtin.writer_notes(state, tmp_path)  # the comparison's read
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], OTHER_CHAT)  # the other turn's pre_tool_call
+    assert builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, seen) == {}
+    assert sorted(builtin.writers(state, tmp_path)["memory"][GROUP_NOTE]) == sorted([GROUP_CHAT, OTHER_CHAT])
+
+
+def test_a_note_made_while_its_entry_is_taken_out_is_kept(tmp_path):
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    seen = builtin.writer_notes(state, tmp_path)
+    assert builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, seen) == {"memory": [GROUP_NOTE]}
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], OTHER_CHAT)  # in flight, not in the file yet
+    write_file(tmp_path, "memory", [])  # taken out
+    builtin.drop_writers(state, tmp_path)
+    assert sorted(builtin.writers(state, tmp_path)["memory"][GROUP_NOTE]) == sorted([GROUP_CHAT, OTHER_CHAT])
+
+
+def test_a_note_whose_entry_a_held_write_carries_is_kept_until_the_write_is_settled(tmp_path):
+    # Hermes holds the write for approval (`/memory pending`): approved, it
+    # writes the entry again, as the group's.
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, builtin.writer_notes(state, tmp_path))
+    write_file(tmp_path, "memory", [])
+    held = tmp_path.joinpath(*builtin.HELD_WRITES_DIR) / "a1b2c3d4.json"
+    held.parent.mkdir(parents=True)
+    held.write_text(json.dumps({"id": "a1b2c3d4", "payload": {"action": "batch", "target": "memory", "operations": [
+        {"action": "add", "content": GROUP_NOTE}]}}))
+    builtin.drop_writers(state, tmp_path)
+    assert builtin.writers(state, tmp_path)["memory"][GROUP_NOTE] == [GROUP_CHAT]
+    held.unlink()  # rejected
+    assert GROUP_NOTE not in builtin.writers(state, tmp_path).get("memory", {})
+
+
+def test_a_note_whose_drop_failed_is_dropped_by_the_next_comparison(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    _, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "memory", GROUP_NOTE)
+
+    drop, failed = builtin.drop_writers, []
+
+    def held_too_long_once(*args):
+        if not failed:
+            failed.append(True)
+            raise TimeoutError("builtin_writers.lock held")
+        drop(*args)
+
+    monkeypatch.setattr(builtin, "drop_writers", held_too_long_once)
+    turn(bot, 2)
+    assert failed and builtin.read_entries(tmp_path, "memory") == []
+    turn(bot, 3)
+    assert GROUP_NOTE not in builtin.writers(config.state_dir(tmp_path), tmp_path).get("memory", {})
