@@ -1,11 +1,12 @@
 """The local embedding model: all-MiniLM-L6-v2, 384 dimensions, on this machine.
 
 Used in local mode only, for the `memory` table's vectors; once signed in, the
-platform embeds with its own model. The Infino client embeds its queries over
-the same local table with the same model file through transformers.js, so the
-two must agree: they do exactly with the full-precision file (`model.onnx`),
-and differ in the third decimal with the 8-bit one, whose integer kernels are
-not the same in the two ONNX runtimes. Hence fp32, here and in the client.
+platform embeds with its own model. The Infino MCP server embeds its queries
+over the same local vectors with the same model file through transformers.js,
+so the two must agree: they do exactly with the full-precision file
+(`model.onnx`), and differ in the third decimal with the 8-bit one, whose
+integer kernels are not the same in the two ONNX runtimes. Hence fp32, here
+and in the server.
 
 The model is downloaded from Hugging Face on first use and cached there. It is
 loaded on a background thread (`load_in_background`), never on a turn: until

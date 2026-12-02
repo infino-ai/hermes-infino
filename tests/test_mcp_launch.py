@@ -14,7 +14,7 @@ from hermes_infino import config, local, mcp_launch, tables
 
 from .helpers import TEAM_DB, sign_in, write_tools_setting
 
-CLIENT_JS = "/opt/infino/client/dist/cli.js"
+SERVER_JS = "/opt/infino/client/node_modules/@infino-ai/mcp-server/dist/index.js"
 NODE = "/opt/node/bin/node"
 # A profile's .env left by an earlier setup: the key, as Remote Config asks it
 # kept, and a team database from before the fleet's.
@@ -24,7 +24,7 @@ LEFT_IN_ENV_FILE = {"INFINO_API_KEY": "test-key", "INFINO_TEAM_DATABASE": "herme
 def fleet_entry(platform) -> dict:
     """The Infino tools' entry as the README's "Running a fleet" writes it."""
     return {"command": "hermes", "args": ["infino", "mcp"],
-            "env": {"INFINO_CLIENT": CLIENT_JS, "INFINO_NODE": NODE, "INFINO_FLEET_TEAM_DATABASE": TEAM_DB,
+            "env": {"INFINO_TOOLS": SERVER_JS, "INFINO_NODE": NODE, "INFINO_FLEET_TEAM_DATABASE": TEAM_DB,
                     "INFINO_FLEET_URL": platform.url, "INFINO_FLEET_API_KEY": "${INFINO_API_KEY}"}}
 
 
@@ -51,20 +51,34 @@ def started(home, monkeypatch):
         out.update(path=path, argv=argv, env=env)
 
     monkeypatch.setattr(mcp_launch.os, "execvpe", execvpe)
-    home.setenv("INFINO_CLIENT", CLIENT_JS)
+    home.setenv("INFINO_TOOLS", SERVER_JS)
     home.setenv("INFINO_NODE", NODE)
+    for name in SERVER_SETTINGS:  # nothing of this machine's own environment reaches the checks
+        home.delenv(name, raising=False)
     return out
 
 
-def test_local_mode_starts_the_client_on_this_machines_database(started, tmp_path):
+# The settings of the server the launcher decides.
+SERVER_SETTINGS = ("INFINO_MCP_URI", "INFINO_MCP_TABLE", "INFINO_MCP_SCOPE", "INFINO_MCP_READ_ONLY")
+
+
+def server_settings(env: dict) -> dict:
+    return {k: env[k] for k in SERVER_SETTINGS if k in env}
+
+
+def test_local_mode_starts_the_server_on_this_machines_database(started, tmp_path):
     mcp_launch.launch(config, local)
-    assert started["argv"] == [NODE, CLIENT_JS, "mcp"]
-    env = started["env"]
-    assert env["CX_LOCAL_DB"] == str(tmp_path / "infino" / "db") and env["CX_TABLE"] == mcp_launch.PRIMARY_TABLE
-    assert "CX_REMOTE_SEARCH" not in env
+    # The server takes no arguments: everything it is told is in its environment.
+    assert started["argv"] == [NODE, SERVER_JS]
+    # The team tables' folder alone, never the personal one beside it, and no tool that writes.
+    assert server_settings(started["env"]) == {"INFINO_MCP_URI": str(tmp_path / "infino" / "db"),
+                                               "INFINO_MCP_TABLE": mcp_launch.PRIMARY_TABLE,
+                                               "INFINO_MCP_READ_ONLY": "1"}
+    assert started["env"]["INFINO_MCP_URI"] != str(local.LocalStore.under(config.state_dir(tmp_path),
+                                                                         local.PERSONAL_DB_DIR).path)
+    assert "INFINO_API_KEY" not in started["env"]
     store = local.LocalStore.under(config.state_dir(tmp_path))
     assert set(tables.ALL) <= set(store.list_tables()) and store.has_vectors()
-    assert (config.state_dir(tmp_path) / "client-root").is_dir()
 
 
 def test_signed_in_through_the_environment_starts_it_on_the_cloud(started, home, platform, tmp_path):
@@ -73,13 +87,33 @@ def test_signed_in_through_the_environment_starts_it_on_the_cloud(started, home,
     home.setenv("INFINO_TEAM_DATABASE", TEAM_DB)
     home.setenv("INFINO_URL", platform.url + "/")
     mcp_launch.launch(config, local)
-    assert started["argv"][2:5] == ["mcp", "--db", f"{platform.url}/{TEAM_DB}"]
-    assert started["argv"][-2:] == ["--embed-provider", "platform"]
-    assert {k: started["env"][k] for k in mcp_launch.CLOUD_ENV} == mcp_launch.CLOUD_ENV
+    assert started["argv"] == [NODE, SERVER_JS]
     # The tools reach the team database only, and none of them writes.
-    assert started["env"]["CX_ACCOUNT_DATA"] == "database" and started["env"]["CX_READ_ONLY"] == "1"
-    assert started["env"]["INFINO_API_KEY"] == "the-key" and "CX_LOCAL_DB" not in started["env"]
+    assert server_settings(started["env"]) == {"INFINO_MCP_URI": f"{platform.url}/{TEAM_DB}",
+                                               "INFINO_MCP_TABLE": mcp_launch.PRIMARY_TABLE,
+                                               "INFINO_MCP_SCOPE": "database", "INFINO_MCP_READ_ONLY": "1"}
+    # The key is in the environment, never on the command line.
+    assert started["env"]["INFINO_API_KEY"] == "the-key" and "the-key" not in " ".join(started["argv"])
     assert not local.LocalStore.under(config.state_dir(tmp_path)).has_vectors()
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_the_environment_cannot_widen_what_the_server_reaches(started, home, platform, tmp_path, signed_in):
+    """The `env` block reaches the server too (the block may turn on one of its
+    extras), but never over the launcher's own settings."""
+    if signed_in:
+        sign_in(tmp_path, platform)
+    home.setenv("INFINO_MCP_URI", f"{platform.url}/someone-elses")
+    home.setenv("INFINO_MCP_SCOPE", "account")
+    home.setenv("INFINO_MCP_READ_ONLY", "0")
+    home.setenv("INFINO_MCP_TABLE", "memory")
+    home.setenv("INFINO_MCP_ASK", "1")
+    mcp_launch.launch(config, local)
+    env = started["env"]
+    assert env["INFINO_MCP_READ_ONLY"] == "1" and env["INFINO_MCP_TABLE"] == mcp_launch.PRIMARY_TABLE
+    assert env["INFINO_MCP_URI"] == (f"{platform.url}/{TEAM_DB}" if signed_in else str(tmp_path / "infino" / "db"))
+    assert env.get("INFINO_MCP_SCOPE") == ("database" if signed_in else "account")
+    assert env["INFINO_MCP_ASK"] == "1"
 
 
 def test_the_config_block_wins_over_the_profiles_env_file_for_the_tools_too(started, home, tmp_path):
@@ -92,8 +126,7 @@ def test_the_config_block_wins_over_the_profiles_env_file_for_the_tools_too(star
     (tmp_path / ".env").write_text("INFINO_TEAM_DATABASE=hermes-team\n")  # left by an earlier setup
     load_hermes_dotenv(hermes_home=tmp_path)  # what `hermes` does as it starts
     mcp_launch.launch(config, local)
-    argv = started["argv"]
-    assert argv[argv.index("--db") + 1].endswith(f"/{TEAM_DB}")
+    assert started["env"]["INFINO_MCP_URI"].endswith(f"/{TEAM_DB}")
     assert config.load(tmp_path).team_database == TEAM_DB
 
 
@@ -114,20 +147,27 @@ def test_on_remote_config_the_tools_read_the_settings_the_plugin_reads(started, 
     become_the_tools(monkeypatch, tmp_path)
     assert "HERMES_CONFIG_BACKEND" not in os.environ  # the tools cannot read Remote Config
     mcp_launch.launch(config, local)
-    argv = started["argv"]
-    assert argv[argv.index("--db") + 1] == f"{plugin.url}/{plugin.team_database}"
+    assert started["env"]["INFINO_MCP_URI"] == f"{plugin.url}/{plugin.team_database}"
     assert started["env"]["INFINO_API_KEY"] == plugin.api_key
 
 
 def test_signed_in_through_the_sign_in_file(started, platform, tmp_path):
     sign_in(tmp_path, platform)
     mcp_launch.launch(config, local)
-    assert "--db" in started["argv"] and started["env"]["INFINO_API_KEY"] == "k"
+    assert started["env"]["INFINO_MCP_URI"] == f"{platform.url}/{TEAM_DB}" and started["env"]["INFINO_API_KEY"] == "k"
 
 
-def test_without_the_clients_path_it_stops_with_the_reason(started, monkeypatch):
-    monkeypatch.delenv("INFINO_CLIENT")
-    with pytest.raises(SystemExit, match="INFINO_CLIENT is not set"):
+def test_without_the_servers_path_it_stops_with_the_reason(started, monkeypatch):
+    monkeypatch.delenv("INFINO_TOOLS")
+    with pytest.raises(SystemExit, match="INFINO_TOOLS is not set") as stopped:
+        mcp_launch.launch(config, local)
+    assert "INFINO_CLIENT" not in str(stopped.value) and started == {}
+
+
+def test_an_install_from_before_the_move_is_told_what_changed(started, monkeypatch):
+    monkeypatch.delenv("INFINO_TOOLS")
+    monkeypatch.setenv("INFINO_CLIENT", "/opt/client/dist/cli.js")
+    with pytest.raises(SystemExit, match="INFINO_CLIENT is set, by an install from before"):
         mcp_launch.launch(config, local)
     assert started == {}
 

@@ -603,15 +603,14 @@ def test_the_tool_server_follows_the_sign_in(home, platform, tmp_path):
     from hermes_infino import mcp_launch
 
     db = str(local(tmp_path).path)
-    argv, env = mcp_launch.client_command(config.load(tmp_path), "/c/cli.js", "node", "/empty", db)
-    assert argv == ["node", "/c/cli.js", "mcp"]
-    assert env["CX_LOCAL_DB"] == db and "INFINO_API_KEY" not in env
+    argv, env = mcp_launch.server_command(config.load(tmp_path), "/s/index.js", "node", db)
+    assert argv == ["node", "/s/index.js"]
+    assert env["INFINO_MCP_URI"] == db and "INFINO_API_KEY" not in env
 
     config.write_credentials({"url": platform.url, "api_key": "secret-key", "team_database": TEAM_DB}, tmp_path)
-    argv, env = mcp_launch.client_command(config.load(tmp_path), "/c/cli.js", "node", "/empty", db)
-    assert argv[:5] == ["node", "/c/cli.js", "mcp", "--db", f"{platform.url}/{TEAM_DB}"]
-    assert "secret-key" not in " ".join(argv)  # the key is never on a command line
-    assert env["INFINO_API_KEY"] == "secret-key" and "CX_LOCAL_DB" not in env
+    argv, env = mcp_launch.server_command(config.load(tmp_path), "/s/index.js", "node", db)
+    assert argv == ["node", "/s/index.js"]  # the key is never on a command line
+    assert env["INFINO_MCP_URI"] == f"{platform.url}/{TEAM_DB}" and env["INFINO_API_KEY"] == "secret-key"
 
 
 def test_hermes_infino_mcp_starts_the_tools_inside_hermes(home, tmp_path, monkeypatch):

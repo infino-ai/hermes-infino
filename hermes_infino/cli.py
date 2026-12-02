@@ -428,11 +428,11 @@ def _login(args) -> int:
 # -- mcp ----------------------------------------------------------------------
 
 def _mcp(args) -> int:
-    """Become the Infino client, in Hermes's own environment (mcp_launch.py)."""
+    """Become the Infino MCP server, in Hermes's own environment (mcp_launch.py)."""
     from . import local, mcp_launch
 
     mcp_launch.launch(config, local)
-    return 0  # not reached: launch execs the client
+    return 0  # not reached: launch execs the server
 
 
 # -- sync ---------------------------------------------------------------------

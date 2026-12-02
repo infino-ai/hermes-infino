@@ -2,7 +2,7 @@
 
 Only the routes the plugin uses: create a database and its tables, append
 rows, recall memory, delete, and request a free account. The agent's own
-retrieval is the Infino client's MCP server, not this. Standard library
+retrieval is the Infino MCP server, not this. Standard library
 only: the cloud needs nothing beyond Python itself.
 
 Every append is a commit on the platform, and a table takes one write at a

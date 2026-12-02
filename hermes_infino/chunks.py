@@ -3,9 +3,9 @@
 A long message or tool result (a file read, a log, a test run) goes to the
 cloud as chunks: the rows of one message share its `row_id`, each holds one
 chunk of the long text in its own column, and `chunk` numbers them from 0.
-The chunks are cut by the Infino client's `chunk` command (INFINO_CLIENT,
-the client the Infino tools run) - the chunker that cuts a repository's files
-for its index, in the client and in SuperGrep alike - so a tool
+The chunks are cut by the Infino client's `chunk` command (INFINO_CLIENT:
+SuperGrep, a package of its own beside the one that runs the Infino tools) -
+the chunker that cuts a repository's files for its index - so a tool
 result is cut where SuperGrep would cut the same text: markdown at its
 headings, logs at their records, other text in overlapping line windows.
 Each chunk is well inside what the platform's model embeds, so every chunk

@@ -35,13 +35,17 @@ first.
 - INFINO_AUTHOR              who this profile's turns and memories are from, when
                              Hermes does not say (a CLI or desktop profile has no
                              gateway user); defaults to the profile name
-- INFINO_MCP_SERVER          the Infino client's name under `mcp_servers`
+- INFINO_MCP_SERVER          the Infino tools' name under `mcp_servers`
                              (default `infino`), whose instructions this plugin
                              hands the model; read from the environment only,
                              since it names the config block
-- INFINO_CLIENT              the Infino client's `dist/cli.js`, which runs the Infino
-                             tools and, with its `chunk` command, cuts long
-                             conversation text into chunks before it goes to the cloud
+- INFINO_TOOLS               the Infino MCP server's `dist/index.js`
+                             (@infino-ai/mcp-server), which runs the Infino
+                             tools; read by the launcher alone (mcp_launch.py)
+- INFINO_CLIENT              the Infino client's `dist/cli.js` (SuperGrep,
+                             @infino-ai/code-context), whose `chunk` command cuts
+                             long conversation text into chunks before it goes
+                             to the cloud; optional
 - INFINO_TEAM_SKILLS         `off` stops this profile loading the skills its
                              teammates publish (default on)
 - INFINO_RANK_RECALL         `on` has the cloud rank what recall shows: each
@@ -129,7 +133,7 @@ DEFAULT_MCP_SERVER = "infino"
 # The settings a sign-in holds. The config block or the environment may set
 # each instead, and then that value is the one in effect.
 SIGN_IN_SETTINGS = (KEY_ENV, TEAM_DB_ENV, PERSONAL_DB_ENV, URL_ENV)
-# The settings the Infino tools read (mcp_launch.client_command), with the name
+# The settings the Infino tools read (mcp_launch.server_command), with the name
 # each has in the config block. Hermes starts the tools with the block as their
 # environment, and `hermes infino mcp` loads the profile's `.env` over it as it
 # starts, so a name `.env` sets too would reach the tools as `.env` has it.
@@ -481,7 +485,7 @@ def config_schema() -> list[dict]:
         },
         {
             "key": "mcp_server",
-            "description": "The Infino client's name under mcp_servers",
+            "description": "The Infino tools' name under mcp_servers",
             "default": DEFAULT_MCP_SERVER,
             "env_var": MCP_SERVER_ENV,
         },
