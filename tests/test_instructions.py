@@ -33,6 +33,16 @@ def test_the_text_is_trimmed_and_put_under_its_heading(servers):
     assert instructions.prompt_block("infino") == f"{instructions.HEADING}\nBegin with ask."
 
 
+def test_not_signed_in_the_plugins_note_on_the_local_tables_follows(servers):
+    servers({"infino": connection("Begin with ask.")})
+    block = instructions.prompt_block("infino", local=True)
+    assert block == f"{instructions.HEADING}\nBegin with ask.\n{instructions.LOCAL_NOTE}"
+    # The note is a plain string, never a format template: the placeholder reaches the model with two braces.
+    assert "{{q}}" in instructions.LOCAL_NOTE and "memory_vectors" in instructions.LOCAL_NOTE
+    servers({})
+    assert instructions.prompt_block("infino", local=True) == ""
+
+
 @pytest.mark.parametrize("server", [
     connection(None),
     connection(42),
