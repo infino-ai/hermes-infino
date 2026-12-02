@@ -113,14 +113,14 @@ You need:
 - Hermes, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7 and 0.23.0.
 - To share memory with a team: an Infino API key and the name of your team's database. Ask your Infino contact, or a teammate who has them. Without a key, everything works on your machine alone.
 
-**1. Install the Infino client.** The client is [SuperGrep](https://github.com/infino-ai/supergrep), published on npm as `@infino-ai/code-context`. It needs Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
+**1. Install the Infino tools.** They are two npm packages. The [Infino MCP server](https://github.com/infino-ai/infino-mcp), `@infino-ai/mcp-server`, is the tools the agent searches with. [SuperGrep](https://github.com/infino-ai/supergrep), `@infino-ai/code-context`, cuts long messages into chunks before they go to the cloud; without it they go whole. Both need Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/code-context@0.6.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.22.0 @infino-ai/code-context@0.6.0
 ```
 
-This installs the client at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
+This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and SuperGrep at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
 
 **2. Install the plugin.** Hermes installs its Python dependencies and makes it the memory provider.
 
@@ -128,16 +128,19 @@ This installs the client at `~/.hermes/infino-client/node_modules/@infino-ai/cod
 hermes plugins install https://github.com/infino-ai/hermes-infino/tree/main/hermes_infino --enable --yes-deps
 ```
 
-**3. Add the Infino tools**, with the path to the client from step 1.
+**3. Add the Infino tools**, with the two paths from step 1.
 
 ```bash
 hermes config set mcp_servers.infino.command hermes
 hermes config set mcp_servers.infino.args '["infino", "mcp"]'
+hermes config set mcp_servers.infino.env.INFINO_TOOLS "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js"
 hermes config set mcp_servers.infino.env.INFINO_CLIENT "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js"
 hermes config set mcp_servers.infino.connect_timeout 120
 ```
 
 Hermes starts the tools inside its own environment, with the Node its installer keeps. To use another Node, set `INFINO_NODE` in the same `env` block.
+
+**Upgrading from 0.5.** The tools used to be SuperGrep's own. Run the `npm install` of step 1 again and set `INFINO_TOOLS` as above; `INFINO_CLIENT` stays as it is. Until `INFINO_TOOLS` is set the tools don't start, and Hermes's log says why. The tools' names changed with the move: see [The Infino tools](#the-infino-tools).
 
 **4. Say who you are.** Teammates read each other's memories, and each memory names its author. The author is the profile's name unless you set one, so on a team where everyone uses the `default` profile, every memory is from "default". Set your name:
 
@@ -247,14 +250,18 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 
 ## The Infino tools
 
-Hermes runs the Infino client as an MCP server, started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Its tools depend on whether you're signed in:
+Hermes runs the [Infino MCP server](https://github.com/infino-ai/infino-mcp), started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Every tool's name starts with `infino_`, and none of them writes. Which ones there are depends on whether you're signed in:
 
-- **Not signed in:** `search`, `find`, `sql` and `read`, over the database on your machine.
-- **Signed in:** `search`, `find`, `sql`, `join_keys` and `describe_columns`, over your team's database in the cloud. The tools read only that database, and none of them writes to it.
+- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Here `infino_hybrid_search` has no table to run on, because a memory's vector is kept in a table of its own (`memory_vectors`); the plugin tells the model to search memories by meaning with `infino_sql` instead. `infino_find` reads `content` only, so the words of a tool's result are found with `infino_keyword_search` on the `tool_result` column.
+- **Signed in:** the search, match, count, SQL and listing tools above, over your team's database in the cloud. Where your account has Infino Cloud's agent tools on, also `infino_find`, `infino_read`, `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`, and the tools' descriptions are written from the `conversations` table; on an account without them the server gives its general descriptions and every call names its table. The tools read only that database, whatever else your key can see.
+
+The server is started with `INFINO_MCP_TABLE=conversations` (the table a call reads when it names none), `INFINO_MCP_READ_ONLY=1`, and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.
+
+The local database is written by the plugin with one release of the Infino engine and read by the server with a later one. The server only reads it.
 
 The Infino tools search the team database. Your personal data is searched with `infino_personal_search`, a tool of the plugin's own: keyword search over your personal memory, conversations and traces. The agent has it in your own sessions, and on a profile marked personal, but never in a group chat or on a shared profile. Once a session uses it, that session's conversation and traces stay personal. A memory the session saves still follows the memory rule: it's the team's unless it's about one person.
 
-The API key reaches the client through its environment, never its command line. Hermes doesn't pass an MCP server's instructions to the model, so the plugin puts them in the system prompt.
+The API key reaches the server through its environment, never its command line. Hermes doesn't pass an MCP server's instructions to the model, so the plugin puts them in the system prompt.
 
 Hermes's tool search, on by default, shows the model only the name and first sentence of each MCP tool until the model asks for more. To give the model the Infino tools' full descriptions up front, turn it off:
 
@@ -274,6 +281,7 @@ mcp_servers:
     command: hermes
     args: [infino, mcp]
     env:
+      INFINO_TOOLS: /home/agent/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js
       INFINO_CLIENT: /home/agent/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js
       INFINO_FLEET_TEAM_DATABASE: support-team
       INFINO_FLEET_API_KEY: ${INFINO_API_KEY}    # a reference; the key itself is in the profile's .env
@@ -306,7 +314,10 @@ The sign-in's URL and personal database go with its key. They apply only when th
 | `INFINO_TEAM_DATABASE` | The team's database |
 | `INFINO_PERSONAL_DATABASE` | Your own database. `login` creates one. Leave it unset for bots and shared profiles. If it names the team database, it counts as not set. |
 | `INFINO_AUTHOR` | Who this profile's messages and memories are from, when Hermes doesn't say (default: the profile's name, on every surface, never the machine's user id). In a chat, the sender is the author. |
-| `INFINO_MCP_SERVER` | The client's name under `mcp_servers` (default `infino`). Environment only, since it names the config block. |
+| `INFINO_MCP_SERVER` | The Infino tools' name under `mcp_servers` (default `infino`). Environment only, since it names the config block. |
+| `INFINO_TOOLS` | The path to the Infino MCP server's `dist/index.js`. Set it in the `env` block; the tools don't start without it. |
+| `INFINO_CLIENT` | The path to SuperGrep's `dist/cli.js`, which cuts long messages into chunks for the cloud. Without it they go whole. |
+| `INFINO_NODE` | The Node that runs both (default: the one Hermes's installer keeps). |
 | `INFINO_URL` | The Infino Cloud URL (default `https://api.platform.infino.ws`) |
 | `INFINO_TEAM_SKILLS` | `off` stops this profile loading the skills teammates publish (default on) |
 | `INFINO_PERSONAL_PROFILE` | `on` keeps this profile's conversations and traces out of the team database, and lets its gateway chats keep personal memory (default off). Any value other than `off`, `false`, `no` or `0` counts as `on`. |

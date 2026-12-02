@@ -1,11 +1,12 @@
 name: infino
-version: 0.5.9
-description: "Infino as the backend for Hermes: memory, conversations, traces and skills in an Infino database on this machine, and in the team's Infino Cloud database once signed in (`hermes infino login`), read by the Infino client's MCP tools."
+version: 0.6.0
+description: "Infino as the backend for Hermes: memory, conversations, traces and skills in an Infino database on this machine, and in the team's Infino Cloud database once signed in (`hermes infino login`), read by the Infino MCP server's tools."
 author: "Infino"
 homepage: "https://github.com/infino-ai/hermes-infino"
 # The local database (the Infino engine) and its embedding model. The engine
-# is pinned: the Infino client reads the same local folder with its own copy of
-# the engine (@infino-ai/infino), and the two move together.
+# is pinned: the Infino MCP server reads the same local folder with its own
+# copy of the engine (@infino-ai/infino, a later release), and a change of
+# either is checked against the other before it ships.
 python_dependencies:
   - "infino==0.11.32"
   - "pyarrow>=24,<25"
@@ -30,7 +31,7 @@ optional_env:
     description: "Who this profile's turns and memories are from on this machine, when Hermes does not say"
     password: false
   - name: INFINO_MCP_SERVER
-    description: "The Infino client's name under mcp_servers (default infino)"
+    description: "The Infino tools' name under mcp_servers (default infino)"
     password: false
   - name: INFINO_TEAM_SKILLS
     description: "off: do not load the skills teammates publish (default on)"
