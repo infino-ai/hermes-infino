@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import config, embed, privacy, recall, tables
-from .builtin import ENTRY_DELIMITER
-from .chats import CHATS_JOIN
+from .builtin import ENTRY_DELIMITER, entry_of
+from .chats import CHATS_JOIN, UNATTRIBUTED
 from .client import InfinoClient
 from .local import PERSONAL_DB_DIR, LocalStore
 from .mirror import PERSONAL_MEMORY, PERSONAL_SOURCE_PREFIX, SETTLE_MS, Mirror, sync_lock
@@ -459,11 +459,29 @@ class Backend:
 
     def builtin_rows(self, target: str) -> list[tuple[bool, dict]]:
         """This machine's `memory` rows kept from one of Hermes's built-in
-        memory files, each with whether it is in the person's own database."""
+        memory files, each with whether it is in the person's own database.
+        A row kept for a group chat is not one of them: its entry is taken out
+        of the file once the row keeps it (Provider._take_out_of_files), so
+        the file no longer says whether it stands. A row kept for a writer
+        no one can tell (chats.UNATTRIBUTED) or for several chats together
+        (CHATS_JOIN) is: its entry stays in the file, and leaves the table
+        when it leaves the file."""
+        unattributed = tables.sql_string(f"%{UNATTRIBUTED}%")
+        several = tables.sql_string(f"%{CHATS_JOIN}%")
         sql = (f"SELECT {tables.ROW_ID}, content FROM {tables.MEMORY} "
-               f"WHERE origin = {tables.sql_string('builtin:' + target)}")
+               f"WHERE origin = {tables.sql_string('builtin:' + target)} "
+               f"AND ({tables.chat_predicate(('',))} OR {tables.CHAT} LIKE {unattributed} "
+               f"OR {tables.CHAT} LIKE {several})")
         return ([(False, r) for r in self.local.query_sql(sql)]
                 + [(True, r) for r in self.personal.query_sql(sql)])
+
+    def keeps_user_entry(self, entry: str, chat_keys: frozenset[str]) -> bool:
+        """Whether this machine keeps a USER.md entry as a row for one of the
+        group chats `chat_keys` (its text, with or without the "About <name>: "
+        prefix it is kept under)."""
+        sql = (f"SELECT content FROM {tables.MEMORY} WHERE origin = {tables.sql_string('builtin:user')} "
+               f"AND {tables.chat_predicate(tuple(sorted(chat_keys)))}")
+        return any(entry_of(str(r.get("content") or ""), {entry}) for r in self.local.query_sql(sql))
 
     def has_memory(self, row: dict) -> bool:
         """Whether this machine already keeps a memory row like `row` (its text,
