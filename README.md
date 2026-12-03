@@ -117,7 +117,7 @@ You need:
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.22.0 @infino-ai/code-context@0.6.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.23.0 @infino-ai/code-context@0.6.0
 ```
 
 This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and SuperGrep at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
@@ -252,7 +252,7 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 
 Hermes runs the [Infino MCP server](https://github.com/infino-ai/infino-mcp), started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Every tool's name starts with `infino_`, and none of them writes. Which ones there are depends on whether you're signed in:
 
-- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Here `infino_hybrid_search` has no table to run on, because a memory's vector is kept in a table of its own (`memory_vectors`); the plugin tells the model to search memories by meaning with `infino_sql` instead. `infino_find` reads `content` only, so the words of a tool's result are found with `infino_keyword_search` on the `tool_result` column.
+- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Memories are searched by meaning with `infino_hybrid_search` or `infino_semantic_search` on the `memory` table: a memory's vector is kept in a table of its own (`memory_vectors`), which the server pairs with `memory`. A call has to name `memory`, because with no table these two run on `conversations`, which has no vectors on your machine and is searched by its words; the plugin tells the model so. `infino_find` looks in a message's `content` and in a tool's result (`tool_result`); `infino_keyword_search` and `infino_count` read `content` unless a call names the `tool_result` column. Rows the plugin writes while the server runs are read by the next call.
 - **Signed in:** the search, match, count, SQL and listing tools above, over your team's database in the cloud. Where your account has Infino Cloud's agent tools on, also `infino_find`, `infino_read`, `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`, and the tools' descriptions are written from the `conversations` table; on an account without them the server gives its general descriptions and every call names its table. The tools read only that database, whatever else your key can see.
 
 The server is started with `INFINO_MCP_TABLE=conversations` (the table a call reads when it names none), `INFINO_MCP_READ_ONLY=1`, and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.

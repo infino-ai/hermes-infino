@@ -30,18 +30,17 @@ logger = logging.getLogger(__name__)
 
 # The heading the instructions go under in the system prompt.
 HEADING = "## Infino tools"
-# Added after the server's text while the profile is not signed in. On this
-# machine a memory's vector is in a table of its own (local.VECTORS), so no
-# table has both text and vectors for infino_hybrid_search, and infino_find
-# reads a table's first full-text column alone.
+# Added after the server's text while the profile is not signed in. The server
+# searches `memory` by meaning through the vectors beside it (local.VECTORS),
+# but describes its tools from the table it is set to, conversations, which
+# has no vectors here: nothing it says names `memory` as the table to search
+# by meaning, and a search that names no table is refused. Its find reads
+# every full-text column; its keyword search and count read one.
 LOCAL_NOTE = (
-    "On this machine, not signed in: infino_hybrid_search has no table to run on, since the memories' vectors "
-    "are in a table of their own. Find memories by meaning with infino_sql: SELECT m.row_id, m.content, v.score "
-    "FROM vector_search('memory_vectors', 'embedding', {{q}}, 10) v JOIN memory m ON m.row_id = v.row_id "
-    "ORDER BY v.score, with embed {\"q\": \"what you are looking for\"} (score is a distance: lower is closer). "
-    "Find rows by their words with infino_keyword_search or infino_find, which read `content` unless told "
-    "otherwise: for the words of a tool's result, call infino_keyword_search with table \"conversations\" and "
-    "column \"tool_result\"."
+    "On this machine, not signed in: memories are searched by meaning as well as by their words. Pass table "
+    "\"memory\" to infino_hybrid_search or infino_semantic_search; with no table they run on conversations, "
+    "which has no vectors here and is searched by its words alone. infino_find looks in a tool's result too; "
+    "infino_keyword_search and infino_count read `content` unless given column \"tool_result\"."
 )
 
 
