@@ -6,9 +6,11 @@ is loaded, those rows wait here and recall searches the cloud by keyword."""
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
-from hermes_infino import chunks, client, config, embed, mirror, recall, tables
+from hermes_infino import backend, chunks, client, config, embed, mirror, recall, tables
 from hermes_infino.local import PERSONAL_DB_DIR, LocalStore
 from hermes_infino.mirror import Mirror
 
@@ -141,3 +143,28 @@ def test_recall_on_a_table_the_platform_embeds_sends_the_questions_text(home, pl
     [search] = platform.hybrid_bodies
     assert search["vector_field"] == tables.EMBEDDING_COLUMN
     assert search["vector_text"] == "when do deploys freeze" and "vector_query" not in search
+
+
+def test_a_wait_for_the_model_ends_when_the_load_under_way_does(monkeypatch):
+    embed.use(None)
+    loaded = threading.Event()
+    monkeypatch.setattr(embed, "_load", lambda: (loaded.wait(5), fake_embed)[1])
+    assert embed.wait_ready(0.05) is None  # starts the load, which has not ended
+    loaded.set()
+    assert embed.wait_ready(5) is fake_embed
+
+
+def test_a_sessions_end_waits_for_the_model_and_sends_the_rows_waiting_for_it(home, platform, tmp_path,
+                                                                              monkeypatch):
+    # A session shorter than the model's load (`hermes chat -q`) would leave
+    # these rows every time: its end waits for the load, within its bound.
+    platform.no_embedder = True
+    b = backend.Backend(sign_in(tmp_path, platform))
+    b.ensure_local()
+    b.mirror.ensure_cloud_tables()
+    embed.use(None)
+    monkeypatch.setattr(embed, "_load", lambda: fake_embed)
+    b.local.append(tables.MEMORY, [{tables.ROW_ID: "m1", "content": "deploys freeze on Fridays", "scope": "team"}])
+    b._sync_at_end()
+    [row] = platform.rows(TEAM_DB, tables.MEMORY)
+    assert row[tables.LOCAL_EMBEDDING_COLUMN] == vector("deploys freeze on Fridays")

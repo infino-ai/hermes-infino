@@ -59,6 +59,12 @@ SETTLE_MARGIN_S = 0.1
 # The most a process's exit waits for the exit flush (flush_at_exit): the
 # settle window, then a sync, as a session's end waits.
 EXIT_FLUSH_WAIT_S = SETTLE_MS / 1000 + SETTLE_MARGIN_S + FLUSH_TIMEOUT_S
+# Of that bound, the most a session's end waits for the local model to finish
+# loading, where this machine embeds a cloud table's rows before they go up:
+# a session shorter than the load (a `hermes chat -q`) would otherwise leave
+# them every time. Loading from the downloaded file takes far less; a first
+# download may not finish in it, and its rows go with a later sync.
+MODEL_WAIT_AT_END_S = FLUSH_TIMEOUT_S / 2
 # Seconds after a failed background sync that the next one runs, with no
 # write needed to start it; each failure in a row doubles the wait, up to
 # SYNC_RETRY_MAX_S, and a sync that succeeds starts it over.
@@ -639,6 +645,8 @@ class Backend:
         self._sync_at_end()
 
     def _sync_at_end(self) -> None:
+        if self.mirror.embedded_here and embed.ready() is None and self.mirror.unpushed():
+            embed.wait_ready(MODEL_WAIT_AT_END_S)
         try:
             self.mirror.sync(wait=True)
         except Exception as e:
