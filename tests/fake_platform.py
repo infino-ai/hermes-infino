@@ -88,6 +88,7 @@ class FakePlatform:
         self._held: dict[tuple[str, str], list[dict]] = {}  # a running load's rows, not committed yet
         self.stale_load_reads = 0      # next N record reads answer an earlier load's record
         self.keys_seen: list[str] = []  # the bearer key of every request
+        self.user_agents: list[str] = []  # the User-Agent of every request
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
@@ -146,6 +147,7 @@ class FakePlatform:
                 parsed = urllib.parse.urlparse(self.path)
                 with fake._lock:
                     fake.requests.append((parsed.path, "{}"))
+                    fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
                         return
                     params = dict(urllib.parse.parse_qsl(parsed.query))
@@ -161,6 +163,7 @@ class FakePlatform:
                 parsed = urllib.parse.urlparse(self.path)
                 with fake._lock:
                     fake.requests.append((parsed.path, "{}"))
+                    fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
                         return
                     params = dict(urllib.parse.parse_qsl(parsed.query))
@@ -177,6 +180,7 @@ class FakePlatform:
                 data = self.rfile.read(length)
                 with fake._lock:
                     fake.requests.append((parsed.path, "{}"))
+                    fake.user_agents.append(self.headers.get("User-Agent") or "")
                     prefix = parsed.path.removeprefix("/upload/").rsplit("/", 1)[0] + "/"
                     fake.uploads[prefix] = fake.uploads.get(prefix, b"") + data
                 self._send(200, {})
@@ -191,6 +195,7 @@ class FakePlatform:
                     time.sleep(fake.rerank_delay_s)  # outside the lock: other requests go on meanwhile
                 with fake._lock:
                     fake.requests.append((parsed.path, json.dumps(params)))
+                    fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
                         return
                     status, out, headers = fake._route(parts, params, body)

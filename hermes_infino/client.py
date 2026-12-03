@@ -26,6 +26,12 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://api.platform.infino.ws"
+# This plugin's version, kept in step with pyproject.toml and plugin.yaml.
+VERSION = "0.5.9"
+# What every request names itself: a front that screens clients by their
+# signature (Cloudflare's Browser Integrity Check) refuses urllib's default,
+# `Python-urllib/3.x`, with a 403 before the platform sees the request.
+USER_AGENT = f"hermes-infino/{VERSION}"
 
 # Seconds to wait for one HTTP request.
 REQUEST_TIMEOUT_S = 20.0
@@ -268,7 +274,7 @@ class InfinoClient:
         """PUT `data` to an upload session the platform opened; the session's
         URL is its credential, so no key goes with it. A refusal of it is
         LoadsUnsupported, as the session's opening would be."""
-        req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Length": str(len(data))})
+        req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Length": str(len(data)), "User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=max(self._timeout, UPLOAD_TIMEOUT_S)) as resp:
                 resp.read()
@@ -361,7 +367,7 @@ class InfinoClient:
         if params:
             url += "?" + urllib.parse.urlencode(params)
         data = json.dumps(body).encode() if body is not None else None
-        headers = {"Authorization": f"Bearer {self._api_key}"}
+        headers = {"Authorization": f"Bearer {self._api_key}", "User-Agent": USER_AGENT}
         if data is not None:
             headers["Content-Type"] = "application/json"
         if want_json:
@@ -389,7 +395,7 @@ def request_trial(url: str, database: str, timeout: float = REQUEST_TIMEOUT_S) -
     platform offers no free accounts) and 409 (this network already had one)."""
     req = urllib.request.Request(
         url.rstrip("/") + "/v1/trial", data=json.dumps({"database": database}).encode(), method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"})
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             out = json.loads(resp.read() or b"{}")

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from hermes_infino import client as client_mod, tables
-from hermes_infino.client import (DEFAULT_RETRY_AFTER_S, MAX_RETRIES, MAX_RETRY_WAIT_S, InfinoClient, InfinoError,
-                                  request_trial)
+from hermes_infino.client import (DEFAULT_RETRY_AFTER_S, MAX_RETRIES, MAX_RETRY_WAIT_S, USER_AGENT, InfinoClient,
+                                  InfinoError, request_trial)
 
 from .helpers import TEAM_DB, requests_to
 
@@ -171,3 +171,16 @@ def test_a_trial_answer_without_a_key_is_refused(platform):
     platform.trial_without_key = True
     with pytest.raises(InfinoError, match="no api_key"):
         request_trial(platform.url, TEAM_DB)
+
+
+def test_every_request_names_the_client(platform):
+    """A front that screens clients by their signature refuses urllib's default
+    agent before the platform sees the request, so each kind of request - the
+    trial, a keyed call, and an upload session's PUT - names this plugin."""
+    request_trial(platform.url, TEAM_DB)
+    c = InfinoClient("k", platform.url)
+    c.ensure_database(TEAM_DB)
+    c._put(platform.url + "/upload/rows/part-0", b"{}")
+    assert len(platform.user_agents) >= 3
+    assert set(platform.user_agents) == {USER_AGENT}
+    assert USER_AGENT.startswith("hermes-infino/")
