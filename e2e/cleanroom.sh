@@ -48,10 +48,15 @@ echo "node $NODE_BIN"
 
 step "2. the Infino tools (README step 1)"
 cd "$CR/work"
-PATH=$NODE_BIN:$PATH npm install --prefix "$HH/infino-client" @infino-ai/mcp-server@0.23.0@infino-ai/code-context@0.6.0 > "$CR/npm-install.log" 2>&1
+PATH=$NODE_BIN:$PATH npm install --prefix "$HH/infino-client" @infino-ai/mcp-server@0.23.0 @infino-ai/code-context@0.6.0 > "$CR/npm-install.log" 2>&1
+echo "npm install exit=$?"
 TOOLS=$HH/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js
 CLIENT=$HH/infino-client/node_modules/@infino-ai/code-context/dist/cli.js
-[ -f "$TOOLS" ] && [ -f "$CLIENT" ] && ok "installed the MCP server and the chunker" || { bad "no tools"; tail -n 20 "$CR/npm-install.log"; exit 1; }
+# npm exits 0 on a spec it reads as a local path, having installed nothing: check the files themselves.
+for f in "$TOOLS" "$CLIENT"; do
+  [ -f "$f" ] || { bad "npm did not install $f"; tail -n 20 "$CR/npm-install.log"; exit 1; }
+done
+ok "installed the MCP server and the chunker"
 
 step "3. the plugin at $SHA (README step 2)"
 "$HERMES" plugins install https://github.com/infino-ai/hermes-infino/tree/main/hermes_infino --enable --yes-deps --ref "$SHA" > "$CR/plugin-install.log" 2>&1
