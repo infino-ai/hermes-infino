@@ -59,6 +59,10 @@ def test_in_both_modes_the_note_says_what_the_columns_hold_and_how_a_session_is_
     assert "`description` and `content` in skills" in note
     # A session is read back with the statement a subagent is given for its parent's (live.py).
     assert "infino_sql" in note and note.endswith(tables.session_sql("'<session id>'"))
+    assert "unless it names `columns`: in conversations add session_id, turn_id, role, author and created_ms" in note
+    assert "conversations and traces join on session_id and turn_id" in note
+    assert "name no row by row_id or _id" in note
+    assert "Read a whole session with this one infino_sql statement, which gives it in order with every tool call and its arguments" in note
     assert tables.session_sql("'s1'") in live.parent_note("s1")
     # Nothing the server now does itself: no column to name on every call, no search to avoid, no word on infino_read.
     for gone in ("always pass", "differs between installs", "refused", "infino_read", "no vector column"):

@@ -44,7 +44,17 @@ HEADING = "## Infino tools"
 # - What the two text columns of conversations hold. The launcher sets the
 #   one a search or count reads when a call names none (mcp_launch.PRIMARY_COLUMN);
 #   in the other tables the server picks it, by the column's name.
-# - The statement that reads a whole session back, with its tool calls.
+# - What a search hit carries: the searched column and _id, unless the call
+#   names `columns`, so the model is told which to name for a message's context.
+# - How conversations and traces join (session_id, turn_id), which the
+#   service's join keys may not list yet.
+# - Not to cite a row by its id: the server's own rule names the table's key
+#   and _id, and the model still cited row_id.
+# - The statement that reads a whole session back, with its tool calls and
+#   their arguments. The server's read of a session, where it is listed, joins
+#   only the full-text columns, so a call's arguments (tool_args) come back
+#   blank there; the note sends a session's read to infino_sql, without
+#   naming the other tool.
 LOCAL_VECTORS_NOTE = (
     "On this machine, not signed in: only memory has vectors, so only table \"memory\" is searched by meaning "
     "(infino_hybrid_search or infino_semantic_search)."
@@ -64,7 +74,12 @@ TABLES_NOTE = (
     "\"tool_result\", for tool output. The other tables' text columns: `content` in memory and memory_history, "
     "`name` (the model or the tool) and `result` in traces, `description` and `content` in skills; name the one "
     "you mean.\n"
-    "A whole session in order, tool calls included, is one infino_sql statement: "
+    "A search returns the column it searched and _id alone unless it names `columns`: in conversations add "
+    "session_id, turn_id, role, author and created_ms to see whose message a hit is and when.\n"
+    "conversations and traces join on session_id and turn_id; infino_join_keys may list no join between them.\n"
+    "In an answer, name no row by row_id or _id: say what the row holds, who said it and when.\n"
+    "Read a whole session with this one infino_sql statement, which gives it in order with every tool call and "
+    "its arguments: "
     + tables.session_sql("'<session id>'")
 )
 
