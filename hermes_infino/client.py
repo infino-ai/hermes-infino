@@ -296,18 +296,22 @@ class InfinoClient:
         k: int,
         projection: Optional[list[str]] = None,
         rerank: Optional[str] = None,
+        vector: Optional[list[float]] = None,
     ) -> list[dict]:
-        """BM25 and vector search fused; the server embeds `vector_text` for
-        the vector leg. With `rerank` (the question), the platform's triage
-        pass grades a wider pool of the search's rows for it and the best `k`
-        come back in the grader's order (see `_rerank`)."""
+        """BM25 and vector search fused; the server embeds `text` for the
+        vector leg (`vector_text`), or with `vector`, the question already
+        embedded, searches with that (`vector_query`: a column this machine
+        fills, which the platform has no model for). With `rerank` (the
+        question), the platform's triage pass grades a wider pool of the
+        search's rows for it and the best `k` come back in the grader's order
+        (see `_rerank`)."""
         body = {
             "table_name": table,
             "text_field": text_field,
             "text_query": text,
             "mode": "or",
             "vector_field": vector_field,
-            "vector_text": text,
+            **({"vector_query": list(vector)} if vector is not None else {"vector_text": text}),
             "k": k,
             "projection": projection,
             **_rerank(rerank, k),

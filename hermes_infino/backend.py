@@ -59,6 +59,12 @@ SETTLE_MARGIN_S = 0.1
 # The most a process's exit waits for the exit flush (flush_at_exit): the
 # settle window, then a sync, as a session's end waits.
 EXIT_FLUSH_WAIT_S = SETTLE_MS / 1000 + SETTLE_MARGIN_S + FLUSH_TIMEOUT_S
+# Of that bound, the most a session's end waits for the local model to finish
+# loading, where this machine embeds a cloud table's rows before they go up:
+# a session shorter than the load (a `hermes chat -q`) would otherwise leave
+# them every time. Loading from the downloaded file takes far less; a first
+# download may not finish in it, and its rows go with a later sync.
+MODEL_WAIT_AT_END_S = FLUSH_TIMEOUT_S / 2
 # Seconds after a failed background sync that the next one runs, with no
 # write needed to start it; each failure in a row doubles the wait, up to
 # SYNC_RETRY_MAX_S, and a sync that succeeds starts it over.
@@ -95,6 +101,9 @@ class Backend:
         self.local = LocalStore.under(state)
         self.personal = LocalStore.under(state, PERSONAL_DB_DIR)
         self.mirror = Mirror(settings, self.local, self.personal) if settings.signed_in else None
+        if self.mirror is not None:
+            # Rows waiting for the local model go once it is loaded.
+            self.mirror.when_model_ready = lambda: self.schedule_sync(delay_s=0)
         self._timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
         self._last_write = 0.0
@@ -130,8 +139,10 @@ class Backend:
 
     def catch_up(self) -> None:
         """What may take a while, after the local tables exist: signed in, the
-        cloud tables and a sync; in local mode, the model's load (in the
-        background) and then the memories saved without a vector. The sync
+        cloud tables and a sync, and where the platform embeds nothing for the
+        account, the model's load (in the background) and another sync once
+        it is ready, since those tables' rows wait for it; in local mode, the
+        model's load and then the memories saved without a vector. The sync
         starts even when a cloud database could not be made right: the other
         database's rows go, and a failed sync is tried again by itself."""
         if self.mirror is not None:
@@ -141,6 +152,8 @@ class Backend:
                 self.mirror.ensure_cloud_tables()
             finally:
                 self.schedule_sync(delay_s=0)
+                if self.mirror.embedded_here:
+                    embed.load_in_background(self.mirror.when_model_ready)
             return
         embed.load_in_background(self._backfill_vectors)
 
@@ -650,6 +663,8 @@ class Backend:
         self._sync_at_end()
 
     def _sync_at_end(self) -> None:
+        if self.mirror.embedded_here and embed.ready() is None and self.mirror.unpushed():
+            embed.wait_ready(MODEL_WAIT_AT_END_S)
         try:
             self.mirror.sync(wait=True)
         except Exception as e:
@@ -834,8 +849,9 @@ MAX_HISTORY_CHAIN = 100
 REPLACED_JOIN = ENTRY_DELIMITER
 
 # Columns a superseded copy does not carry over from the row it copies: its
-# own id and commit stamp are its own, and a search's score is not a column.
-_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, "score")
+# own id and commit stamp are its own, a search's score is not a column, and
+# an embedding is made again from the copy where it goes.
+_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, tables.LOCAL_EMBEDDING_COLUMN, "score")
 
 
 def _superseded_copy(row: dict, superseded_ms: int, superseded_by: str) -> dict:

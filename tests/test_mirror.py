@@ -9,7 +9,7 @@ import json
 import pyarrow as pa
 import pytest
 
-from hermes_infino import config, local, mirror, tables
+from hermes_infino import config, embed, local, mirror, tables
 from hermes_infino.client import InfinoError
 from hermes_infino.local import LATE_COMMITS_FILE, PERSONAL_DB_DIR, LocalStore, arrow_schema
 from hermes_infino.mirror import Mirror
@@ -142,13 +142,15 @@ def test_a_failed_push_is_raised_before_a_database_out_of_reach(home, platform, 
     assert list(m.waiting()) == [PERSONAL_DB]
 
 
-def test_a_platform_with_no_embedding_server_gets_a_keyword_only_memory(home, platform, tmp_path):
+def test_a_platform_with_no_embedding_server_gets_a_memory_this_machine_embeds(home, platform, tmp_path):
     platform.no_embedding_server = True
     m = make_mirror(tmp_path, sign_in(tmp_path, platform))
-    assert tables.EMBEDDING_COLUMN not in m.client.column_names(TEAM_DB, tables.MEMORY)
-    m.local.append(tables.MEMORY, [{"content": "found by keyword"}])
+    columns = m.client.column_names(TEAM_DB, tables.MEMORY)
+    assert tables.EMBEDDING_COLUMN not in columns and tables.LOCAL_EMBEDDING_COLUMN in columns
+    m.local.append(tables.MEMORY, [{"content": "found by meaning"}])
     m.sync(wait=True)
-    assert [r["content"] for r in platform.rows(TEAM_DB, tables.MEMORY)] == ["found by keyword"]
+    [row] = platform.rows(TEAM_DB, tables.MEMORY)
+    assert row["content"] == "found by meaning" and len(row[tables.LOCAL_EMBEDDING_COLUMN]) == embed.DIM
 
 
 def test_without_a_personal_database_personal_transcripts_go_nowhere(m, platform):
