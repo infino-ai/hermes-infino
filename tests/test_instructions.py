@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_infino import instructions, live, tables
+from hermes_infino import instructions, live, mcp_launch, tables
 
 
 def connection(text):
@@ -38,40 +38,38 @@ def test_not_signed_in_the_plugins_note_on_the_local_tables_follows(servers):
     block = instructions.prompt_block("infino", local=True)
     note = instructions.note(local=True)
     assert block == f"{instructions.HEADING}\nBegin with ask.\n{note}"
-    # The note names the table a search by meaning has to pass, and gives no SQL for it: the server pairs the vectors.
-    assert "only memory has vectors" in note and 'table "memory"' in note and "vector_search" not in note
-    # A hybrid search that names no table is refused, not run by words: the others are searched by keyword.
-    assert "runs on conversations and is refused" in note and "infino_keyword_search" in note
-    # infino_read reads a session on this machine, so nothing here says it does not.
-    assert "infino_read" not in note
+    # The note names the one table searched by meaning, and gives no SQL for it: the server pairs the vectors.
+    assert "only memory has vectors" in note and 'only table "memory" is searched by meaning' in note
+    assert "vector_search" not in note
     servers({})
     assert instructions.prompt_block("infino", local=True) == ""
 
 
 @pytest.mark.parametrize("local", [True, False])
-def test_in_both_modes_the_note_has_the_model_name_the_column_and_read_a_session_with_sql(local):
+def test_in_both_modes_the_note_says_what_the_columns_hold_and_how_a_session_is_read(local):
     note = instructions.note(local)
-    # What each text column of conversations holds, and the other tables' text columns.
-    assert "`content` (what a person or the agent said)" in note and "`tool_result` (what a tool returned)" in note
-    assert "traces has `name` (the model or the tool) and `result`" in note
-    assert "skills has `description` and `content`" in note
-    # The column read when none is named differs between installs, so a call names it, and a count says which.
-    assert "infino_keyword_search, infino_token_match and infino_count" in note
-    assert "always pass `table` and `column`" in note
-    assert 'column "content"' in note and 'column "tool_result"' in note
-    assert "the answer says which column it counted" in note
+    # A hybrid search of a table without vectors is a keyword search, and the model is told how to tell.
+    assert "On a table without vectors infino_hybrid_search ranks by keyword alone" in note and "`ranking`" in note
+    # What each text column of conversations holds, and which one a search or count reads (the launcher sets it).
+    assert "`content` is what a person or the agent said and `tool_result` what a tool returned" in note
+    assert "infino_find looks in both" in note
+    assert f"reads `{mcp_launch.PRIMARY_COLUMN}` unless it names column \"tool_result\"" in note
+    # The other tables' text columns, where the server picks the one a call reads.
+    assert "`name` (the model or the tool) and `result` in traces" in note
+    assert "`description` and `content` in skills" in note
     # A session is read back with the statement a subagent is given for its parent's (live.py).
-    assert "infino_sql" in note and tables.session_sql("'<session id>'") in note
+    assert "infino_sql" in note and note.endswith(tables.session_sql("'<session id>'"))
     assert tables.session_sql("'s1'") in live.parent_note("s1")
+    # Nothing the server now does itself: no column to name on every call, no search to avoid, no word on infino_read.
+    for gone in ("always pass", "differs between installs", "refused", "infino_read", "no vector column"):
+        assert gone not in note
 
 
 def test_signed_in_the_note_says_which_tables_have_vectors_for_this_install():
     off, on = instructions.note(False), instructions.note(False, embed_transcripts=True)
     for note in (off, on):
         assert "memory, memory_history and skills have vectors where the account has embeddings" in note
-        assert "use infino_keyword_search, not semantic or hybrid search" in note
-        # infino_read is offered there and reads none of the plugin's tables.
-        assert "not infino_read, which reads none of these tables" in note
+        assert "Only a table with vectors is searched by meaning" in note
         assert "On this machine" not in note
     assert "conversations and traces have none (INFINO_EMBED_TRANSCRIPTS is off)" in off
     assert "conversations and traces have them too if they were made with INFINO_EMBED_TRANSCRIPTS on" in on

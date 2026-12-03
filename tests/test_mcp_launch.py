@@ -59,7 +59,8 @@ def started(home, monkeypatch):
 
 
 # The settings of the server the launcher decides.
-SERVER_SETTINGS = ("INFINO_MCP_URI", "INFINO_MCP_TABLE", "INFINO_MCP_SCOPE", "INFINO_MCP_READ_ONLY")
+SERVER_SETTINGS = ("INFINO_MCP_URI", "INFINO_MCP_TABLE", "INFINO_MCP_TEXT_COLUMN", "INFINO_MCP_SCOPE",
+                   "INFINO_MCP_READ_ONLY")
 
 
 def server_settings(env: dict) -> dict:
@@ -71,8 +72,10 @@ def test_local_mode_starts_the_server_on_this_machines_database(started, tmp_pat
     # The server takes no arguments: everything it is told is in its environment.
     assert started["argv"] == [NODE, SERVER_JS]
     # The team tables' folder alone, never the personal one beside it, and no tool that writes.
+    # A search or count of conversations that names no column reads what was said.
     assert server_settings(started["env"]) == {"INFINO_MCP_URI": str(tmp_path / "infino" / "db"),
-                                               "INFINO_MCP_TABLE": mcp_launch.PRIMARY_TABLE,
+                                               "INFINO_MCP_TABLE": "conversations",
+                                               "INFINO_MCP_TEXT_COLUMN": "content",
                                                "INFINO_MCP_READ_ONLY": "1"}
     assert started["env"]["INFINO_MCP_URI"] != str(local.LocalStore.under(config.state_dir(tmp_path),
                                                                          local.PERSONAL_DB_DIR).path)
@@ -90,7 +93,8 @@ def test_signed_in_through_the_environment_starts_it_on_the_cloud(started, home,
     assert started["argv"] == [NODE, SERVER_JS]
     # The tools reach the team database only, and none of them writes.
     assert server_settings(started["env"]) == {"INFINO_MCP_URI": f"{platform.url}/{TEAM_DB}",
-                                               "INFINO_MCP_TABLE": mcp_launch.PRIMARY_TABLE,
+                                               "INFINO_MCP_TABLE": "conversations",
+                                               "INFINO_MCP_TEXT_COLUMN": "content",
                                                "INFINO_MCP_SCOPE": "database", "INFINO_MCP_READ_ONLY": "1"}
     # The key is in the environment, never on the command line.
     assert started["env"]["INFINO_API_KEY"] == "the-key" and "the-key" not in " ".join(started["argv"])
@@ -107,10 +111,13 @@ def test_the_environment_cannot_widen_what_the_server_reaches(started, home, pla
     home.setenv("INFINO_MCP_SCOPE", "account")
     home.setenv("INFINO_MCP_READ_ONLY", "0")
     home.setenv("INFINO_MCP_TABLE", "memory")
+    home.setenv("INFINO_MCP_TEXT_COLUMN", "tool_result")
     home.setenv("INFINO_MCP_ASK", "1")
     mcp_launch.launch(config, local)
     env = started["env"]
     assert env["INFINO_MCP_READ_ONLY"] == "1" and env["INFINO_MCP_TABLE"] == mcp_launch.PRIMARY_TABLE
+    # Nor the column a count reads: the note in the prompt says it is `content`.
+    assert env["INFINO_MCP_TEXT_COLUMN"] == mcp_launch.PRIMARY_COLUMN == "content"
     assert env["INFINO_MCP_URI"] == (f"{platform.url}/{TEAM_DB}" if signed_in else str(tmp_path / "infino" / "db"))
     assert env.get("INFINO_MCP_SCOPE") == ("database" if signed_in else "account")
     assert env["INFINO_MCP_ASK"] == "1"

@@ -117,7 +117,7 @@ You need:
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.23.0 @infino-ai/code-context@0.6.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.24.0 @infino-ai/code-context@0.6.0
 ```
 
 This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and SuperGrep at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
@@ -252,10 +252,16 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 
 Hermes runs the [Infino MCP server](https://github.com/infino-ai/infino-mcp), started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Every tool's name starts with `infino_`, and none of them writes. Which ones there are depends on whether you're signed in:
 
-- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Memories are searched by meaning with `infino_hybrid_search` or `infino_semantic_search` on the `memory` table: a memory's vector is kept in a table of its own (`memory_vectors`), which the server pairs with `memory`. Only `memory` has vectors on your machine, so a call has to name it: with no table `infino_hybrid_search` runs on `conversations` and is refused ("no vector column"), and the other tables are searched by their words with `infino_keyword_search`. `infino_find` looks in a message's `content` and in a tool's result (`tool_result`). `infino_read` gives a session's text back by its `session_id`. Rows the plugin writes while the server runs are read by the next call.
-- **Signed in:** the search, match, count, SQL and listing tools above, over your team's database in the cloud, and more on an account with Infino Cloud's agent tools ([below](#which-accounts-get-which-tools)). `memory`, `memory_history` and `skills` are searched by meaning where the account has embeddings; `conversations` and `traces` only if they were made with `INFINO_EMBED_TRANSCRIPTS=on`. On a table without vectors a search by meaning is refused ("no vector column"), so those tables are searched with `infino_keyword_search`. The tools read only that database, whatever else your key can see.
+- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Memories are searched by meaning with `infino_hybrid_search` or `infino_semantic_search` on the `memory` table: a memory's vector is kept in a table of its own (`memory_vectors`), which the server pairs with `memory`. Only `memory` has vectors on your machine, so a search by meaning names it. `infino_read` gives a session's text back by its `session_id`. Rows the plugin writes while the server runs are read by the next call.
+- **Signed in:** `infino_find` and the search, match, count, SQL and listing tools above, over your team's database in the cloud, and more on an account with Infino Cloud's agent tools ([below](#which-accounts-get-which-tools)). `memory`, `memory_history` and `skills` are searched by meaning where the account has embeddings; `conversations` and `traces` only if they were made with `INFINO_EMBED_TRANSCRIPTS=on`. The tools read only that database, whatever else your key can see.
 
-`infino_keyword_search`, `infino_token_match` and `infino_count` read one column. Which one, when a call names none, depends on the install: for `conversations` it is `content` (what was said) on your machine and on an account without the agent tools, and `tool_result` on an account with them, where the server takes the column Infino Cloud names as the table's main text. So the plugin tells the model, in both modes, to name the table and the column on every call and to say which column a count read. It also tells it which tables have vectors on this install, and to search the others by keyword.
+In both modes:
+
+- `infino_find` looks in every full-text column of a table: in `conversations`, a message's `content` and a tool's result (`tool_result`). Each match says which column held the words (`matched_in`).
+- `infino_keyword_search`, `infino_token_match` and `infino_count` read one column. For `conversations` it is `content`, what was said, unless a call names `tool_result`: the launcher sets that. In the other tables the server picks the column when a call names none, so a call names it.
+- `infino_hybrid_search` on a table without vectors ranks by keyword alone, and its result says so (`ranking: "keyword"`, and a `note`). `infino_semantic_search` is refused there.
+
+The plugin tells the model which tables have vectors on this install, so it knows when a search by meaning is one, and what the text columns hold.
 
 `infino_exact_match` needs a full-text indexed column: `content` and `tool_result` in `conversations`, `content` in `memory` and `memory_history`, `name` and `result` in `traces`, `description` and `content` in `skills`. Filter any other column, such as `author`, with `infino_sql`. A whole session is read back with `infino_sql` too:
 
@@ -267,12 +273,14 @@ SELECT seq, chunk, role, content, tool_name, tool_args, tool_result FROM convers
 
 Signed in, the server asks Infino Cloud once, as it starts, whether the account has the agent tools on.
 
-- **With the agent tools: 14 tools.** The nine base tools (`infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_sql`, `infino_list_tables` and `infino_describe_table`), and `infino_find`, `infino_join_keys`, `infino_describe_columns`, `infino_hydrate_status` and `infino_read`. Their descriptions are written from the `conversations` table, which a call reads when it names no table. `infino_read` is listed, but none of the plugin's tables holds documents, so it reads none of them there: read a session with `infino_sql`. A table that has not been optimized since it was made has no card yet (Infino Cloud answers 404 for it), so `infino_join_keys` finds no keys for it and `infino_describe_columns` has only its schema to go by.
-- **Without them: the nine base tools,** with the server's general descriptions. The server ignores the fixed table (its log says `INFINO_MCP_TABLE=conversations is ignored`), so every call names its table, and the model lists and describes the tables before it searches, which takes a few more calls.
+- **With the agent tools: 13 tools.** The nine base tools (`infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_sql`, `infino_list_tables` and `infino_describe_table`), and `infino_find`, `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`. A table that has not been optimized since it was made has no card yet (Infino Cloud answers 404 for it), so `infino_join_keys` finds no keys for it and `infino_describe_columns` has only its schema to go by.
+- **Without them:** the nine base tools and `infino_find`. What takes the agent tools is not offered: `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`.
+
+Either way `conversations` is the table a call reads when it names none, and the tools' descriptions are written from its columns. `infino_read` is listed only where the server finds a table that holds documents, and none of the plugin's tables does in the cloud; on an account without the agent tools the server does not look at the other tables, so it may be listed there and still has nothing to read. A session is read with the `infino_sql` statement above.
 
 The agent tools are a setting of your account on Infino Cloud, and Infino turns it on. New Infino Cloud accounts have it on by default as of December 2026; for an older account, ask Infino.
 
-The server is started with `INFINO_MCP_TABLE=conversations` (the table a call reads when it names none), `INFINO_MCP_READ_ONLY=1`, and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.
+The server is started with `INFINO_MCP_TABLE=conversations` (the table a call reads when it names none), `INFINO_MCP_TEXT_COLUMN=content` (the column a search or count of it reads when it names none), `INFINO_MCP_READ_ONLY=1`, and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.
 
 The local database is written by the plugin with one release of the Infino engine and read by the server with a later one. The server only reads it.
 

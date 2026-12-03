@@ -32,57 +32,51 @@ logger = logging.getLogger(__name__)
 
 # The heading the instructions go under in the system prompt.
 HEADING = "## Infino tools"
-# The plugin's note, added after the server's text. Three things the server
-# does not say, or says differently from one install to the next:
+# The plugin's note, added after the server's text: what the server, which
+# writes its text from the one table it is set to (conversations), cannot say
+# of how this plugin lays out the others.
 #
-# - Which column a keyword search, token match or count reads when a call
-#   names none. The server picks it: `content` on this machine and on an
-#   account without Infino Cloud's agent tools, the column the table's card
-#   names as its prose on an account with them (`tool_result`, measured, for
-#   conversations). So the model is told to name the column, always.
 # - Which tables have vectors. On this machine only `memory`, through the
-#   vectors beside it (local.VECTORS); the server describes its tools from the
-#   table it is set to, conversations, and nothing it says names `memory`. In
-#   the cloud, the tables made with an embedding column (tables.ensure_all).
-#   A search by meaning on a table without vectors is refused, never run as a
-#   keyword search.
-# - How a whole session is read back. Signed in, infino_read is offered and
-#   reads none of these tables (none holds documents).
-COLUMNS_NOTE = (
-    "Text columns, by table: conversations has `content` (what a person or the agent said) and `tool_result` (what "
-    "a tool returned); memory and memory_history have `content`; traces has `name` (the model or the tool) and "
-    "`result`; skills has `description` and `content`. infino_keyword_search, infino_token_match and infino_count "
-    "read one column of one table, and which one they read when a call names none differs between installs: "
-    "always pass `table` and `column`. A count over a conversation reads column \"content\" (what was said) "
-    "unless tool output is asked for (column \"tool_result\"), and the answer says which column it counted."
-)
+#   vectors beside it (local.VECTORS); in the cloud, the tables made with an
+#   embedding column (tables.ensure_all). On any other table a hybrid search
+#   ranks by keyword alone and says so in its result, so the model is told
+#   where a search by meaning is one.
+# - What the two text columns of conversations hold. The launcher sets the
+#   one a search or count reads when a call names none (mcp_launch.PRIMARY_COLUMN);
+#   in the other tables the server picks it, by the column's name.
+# - The statement that reads a whole session back, with its tool calls.
 LOCAL_VECTORS_NOTE = (
-    "On this machine, not signed in: only memory has vectors. Search memories by meaning with "
-    "infino_hybrid_search or infino_semantic_search and table \"memory\". No other table has vectors, and with no "
-    "table infino_hybrid_search runs on conversations and is refused: search the others with "
-    "infino_keyword_search. infino_find looks in both text columns of conversations."
+    "On this machine, not signed in: only memory has vectors, so only table \"memory\" is searched by meaning "
+    "(infino_hybrid_search or infino_semantic_search)."
 )
 CLOUD_VECTORS_NOTE = (
     "Signed in: memory, memory_history and skills have vectors where the account has embeddings; {transcripts}. "
-    "Search a table that has vectors by meaning with infino_hybrid_search or infino_semantic_search, naming the "
-    "table. On a table without vectors (the search answers \"no vector column\") use infino_keyword_search, not "
-    "semantic or hybrid search."
+    "Only a table with vectors is searched by meaning (infino_hybrid_search or infino_semantic_search, naming the "
+    "table)."
 )
 TRANSCRIPTS_EMBEDDED = ("conversations and traces have them too if they were made with INFINO_EMBED_TRANSCRIPTS on, "
                         "as it is now")
 TRANSCRIPTS_KEYWORD_ONLY = "conversations and traces have none (INFINO_EMBED_TRANSCRIPTS is off)"
-SESSION_NOTE = "A whole session, in order, is one infino_sql statement: " + tables.session_sql("'<session id>'")
-NO_READ_NOTE = " (not infino_read, which reads none of these tables)."
+TABLES_NOTE = (
+    "On a table without vectors infino_hybrid_search ranks by keyword alone, and its result says so (`ranking`).\n"
+    "In conversations, `content` is what a person or the agent said and `tool_result` what a tool returned. "
+    "infino_find looks in both. A keyword search or count of conversations reads `content` unless it names column "
+    "\"tool_result\", for tool output. The other tables' text columns: `content` in memory and memory_history, "
+    "`name` (the model or the tool) and `result` in traces, `description` and `content` in skills; name the one "
+    "you mean.\n"
+    "A whole session in order, tool calls included, is one infino_sql statement: "
+    + tables.session_sql("'<session id>'")
+)
 
 
 def note(local: bool, embed_transcripts: bool = False) -> str:
     """The plugin's note for this install: not signed in (`local`), or signed
     in with the cloud's conversations and traces embedded or not."""
     if local:
-        return f"{LOCAL_VECTORS_NOTE}\n{COLUMNS_NOTE}\n{SESSION_NOTE}."
+        return f"{LOCAL_VECTORS_NOTE} {TABLES_NOTE}"
     vectors = CLOUD_VECTORS_NOTE.format(transcripts=TRANSCRIPTS_EMBEDDED if embed_transcripts
                                         else TRANSCRIPTS_KEYWORD_ONLY)
-    return f"{vectors}\n{COLUMNS_NOTE}\n{SESSION_NOTE}{NO_READ_NOTE}"
+    return f"{vectors} {TABLES_NOTE}"
 
 
 def _connection(server_name: str):
