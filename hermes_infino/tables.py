@@ -240,6 +240,13 @@ def sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def session_sql(session: str) -> str:
+    """The statement that reads a whole session back, in order; `session` is
+    its id as a SQL literal."""
+    return ("SELECT seq, chunk, role, content, tool_name, tool_args, tool_result FROM conversations "
+            f"WHERE session_id = {session} ORDER BY seq, {CHUNK}")
+
+
 def chat_predicate(visible: tuple[str, ...]) -> str:
     """Rows of the chats in `visible`, "" standing for no chat (null or empty)."""
     terms = [f"{CHAT} IS NULL OR {CHAT} = ''" if c == "" else f"{CHAT} = {sql_string(c)}" for c in visible]

@@ -754,7 +754,8 @@ class InfinoMemoryProvider(MemoryProvider):
     def system_prompt_block(self) -> str:
         if not self._settings:
             return ""
-        tools = instructions.prompt_block(self._settings.mcp_server, local=not self._settings.signed_in)
+        tools = instructions.prompt_block(self._settings.mcp_server, local=not self._settings.signed_in,
+                                          embed_transcripts=self._settings.embed_transcripts)
         if self._gateway():
             person = " " + SYSTEM_PROMPT_GATEWAY
             if self._multi_party():

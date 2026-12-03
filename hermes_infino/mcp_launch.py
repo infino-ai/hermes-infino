@@ -104,6 +104,16 @@ def node_command() -> str:
     return shutil.which("node", path=with_hermes_node_path({"PATH": ""})["PATH"]) or "node"
 
 
+def no_server(env) -> str:
+    """Why the tools do not start with the settings in `env`, which lacks
+    SERVER_ENV: what the launcher stops with, and what `hermes infino status`
+    says of an install from before the tools moved (cli.py)."""
+    before = (f" {OLD_SERVER_ENV} is set, by an install from before the tools moved to that package: it "
+              "still cuts long text into chunks, and no longer runs the tools." if env.get(OLD_SERVER_ENV) else "")
+    return (f"{SERVER_ENV} is not set: the path to the Infino MCP server's dist/index.js "
+            f"(npm install @infino-ai/mcp-server, then name the file in the `env` block).{before}")
+
+
 def launch(config, local, *, from_config: bool = True) -> None:
     """Create the local tables, then become the server (never returns).
 
@@ -121,10 +131,7 @@ def launch(config, local, *, from_config: bool = True) -> None:
     store.ensure_tables(with_vectors=not settings.signed_in)
     server_js = os.environ.get(SERVER_ENV) or ""
     if not server_js:
-        before = (f" {OLD_SERVER_ENV} is set, by an install from before the tools moved to that package: it "
-                  "still cuts long text into chunks, and no longer runs the tools." if os.environ.get(OLD_SERVER_ENV) else "")
-        sys.exit(f"{SERVER_ENV} is not set: the path to the Infino MCP server's dist/index.js "
-                 f"(npm install @infino-ai/mcp-server, then name the file in the `env` block).{before}")
+        sys.exit(no_server(os.environ))
     argv, env = server_command(settings, server_js, node_command(), str(store.path))
     sys.stdout.flush()
     # The launcher's settings come last: nothing in the environment it was

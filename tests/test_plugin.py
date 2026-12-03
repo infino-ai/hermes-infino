@@ -293,7 +293,9 @@ def test_system_prompt_carries_the_mcp_servers_instructions(env, platform, tmp_p
     server = SimpleNamespace(initialize_result=SimpleNamespace(instructions="Begin with ask."))
     monkeypatch.setattr(instructions, "_mcp_tool", SimpleNamespace(_servers={"infino": server}))
     block = provider.system_prompt_block()
-    assert "infino_remember" in block and block.endswith(f"{instructions.HEADING}\nBegin with ask.")
+    # Signed in, with INFINO_EMBED_TRANSCRIPTS unset: the note for this install follows the server's text.
+    assert "infino_remember" in block
+    assert block.endswith(f"{instructions.HEADING}\nBegin with ask.\n{instructions.note(local=False)}")
     assert "You are working with priya." in block
     monkeypatch.setattr(instructions, "_mcp_tool", SimpleNamespace(_servers={}))
     assert instructions.HEADING not in provider.system_prompt_block()

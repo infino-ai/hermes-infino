@@ -140,7 +140,7 @@ hermes config set mcp_servers.infino.connect_timeout 120
 
 Hermes starts the tools inside its own environment, with the Node its installer keeps. To use another Node, set `INFINO_NODE` in the same `env` block.
 
-**Upgrading from 0.5.** The tools used to be SuperGrep's own. Run the `npm install` of step 1 again and set `INFINO_TOOLS` as above; `INFINO_CLIENT` stays as it is. Until `INFINO_TOOLS` is set the tools don't start, and Hermes's log says why. The tools' names changed with the move: see [The Infino tools](#the-infino-tools).
+**Upgrading from 0.5.** The tools used to be SuperGrep's own. Run the `npm install` of step 1 again and set `INFINO_TOOLS` as above; `INFINO_CLIENT` stays as it is. Until `INFINO_TOOLS` is set the tools don't start: `hermes infino status` says why, and so does Hermes's log (`~/.hermes/logs/mcp-stderr.log`). The tools' names changed with the move: see [The Infino tools](#the-infino-tools).
 
 **4. Say who you are.** Teammates read each other's memories, and each memory names its author. The author is the profile's name unless you set one, so on a team where everyone uses the `default` profile, every memory is from "default". Set your name:
 
@@ -252,8 +252,25 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 
 Hermes runs the [Infino MCP server](https://github.com/infino-ai/infino-mcp), started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Every tool's name starts with `infino_`, and none of them writes. Which ones there are depends on whether you're signed in:
 
-- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Memories are searched by meaning with `infino_hybrid_search` or `infino_semantic_search` on the `memory` table: a memory's vector is kept in a table of its own (`memory_vectors`), which the server pairs with `memory`. A call has to name `memory`, because with no table these two run on `conversations`, which has no vectors on your machine and is searched by its words; the plugin tells the model so. `infino_find` looks in a message's `content` and in a tool's result (`tool_result`); `infino_keyword_search` and `infino_count` read `content` unless a call names the `tool_result` column. Rows the plugin writes while the server runs are read by the next call.
-- **Signed in:** the search, match, count, SQL and listing tools above, over your team's database in the cloud. Where your account has Infino Cloud's agent tools on, also `infino_find`, `infino_read`, `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`, and the tools' descriptions are written from the `conversations` table; on an account without them the server gives its general descriptions and every call names its table. The tools read only that database, whatever else your key can see.
+- **Not signed in:** `infino_find`, `infino_read`, `infino_sql`, `infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_list_tables` and `infino_describe_table`, over the database on your machine. Memories are searched by meaning with `infino_hybrid_search` or `infino_semantic_search` on the `memory` table: a memory's vector is kept in a table of its own (`memory_vectors`), which the server pairs with `memory`. Only `memory` has vectors on your machine, so a call has to name it: with no table `infino_hybrid_search` runs on `conversations` and is refused ("no vector column"), and the other tables are searched by their words with `infino_keyword_search`. `infino_find` looks in a message's `content` and in a tool's result (`tool_result`). `infino_read` gives a session's text back by its `session_id`. Rows the plugin writes while the server runs are read by the next call.
+- **Signed in:** the search, match, count, SQL and listing tools above, over your team's database in the cloud, and more on an account with Infino Cloud's agent tools ([below](#which-accounts-get-which-tools)). `memory`, `memory_history` and `skills` are searched by meaning where the account has embeddings; `conversations` and `traces` only if they were made with `INFINO_EMBED_TRANSCRIPTS=on`. On a table without vectors a search by meaning is refused ("no vector column"), so those tables are searched with `infino_keyword_search`. The tools read only that database, whatever else your key can see.
+
+`infino_keyword_search`, `infino_token_match` and `infino_count` read one column. Which one, when a call names none, depends on the install: for `conversations` it is `content` (what was said) on your machine and on an account without the agent tools, and `tool_result` on an account with them, where the server takes the column Infino Cloud names as the table's main text. So the plugin tells the model, in both modes, to name the table and the column on every call and to say which column a count read. It also tells it which tables have vectors on this install, and to search the others by keyword.
+
+`infino_exact_match` needs a full-text indexed column: `content` and `tool_result` in `conversations`, `content` in `memory` and `memory_history`, `name` and `result` in `traces`, `description` and `content` in `skills`. Filter any other column, such as `author`, with `infino_sql`. A whole session is read back with `infino_sql` too:
+
+```sql
+SELECT seq, chunk, role, content, tool_name, tool_args, tool_result FROM conversations WHERE session_id = '<session id>' ORDER BY seq, chunk
+```
+
+### Which accounts get which tools
+
+Signed in, the server asks Infino Cloud once, as it starts, whether the account has the agent tools on.
+
+- **With the agent tools: 14 tools.** The nine base tools (`infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_sql`, `infino_list_tables` and `infino_describe_table`), and `infino_find`, `infino_join_keys`, `infino_describe_columns`, `infino_hydrate_status` and `infino_read`. Their descriptions are written from the `conversations` table, which a call reads when it names no table. `infino_read` is listed, but none of the plugin's tables holds documents, so it reads none of them there: read a session with `infino_sql`. A table that has not been optimized since it was made has no card yet (Infino Cloud answers 404 for it), so `infino_join_keys` finds no keys for it and `infino_describe_columns` has only its schema to go by.
+- **Without them: the nine base tools,** with the server's general descriptions. The server ignores the fixed table (its log says `INFINO_MCP_TABLE=conversations is ignored`), so every call names its table, and the model lists and describes the tables before it searches, which takes a few more calls.
+
+The agent tools are a setting of your account on Infino Cloud, and Infino turns it on. New Infino Cloud accounts have it on by default as of December 2026; for an older account, ask Infino.
 
 The server is started with `INFINO_MCP_TABLE=conversations` (the table a call reads when it names none), `INFINO_MCP_READ_ONLY=1`, and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.
 
@@ -261,7 +278,7 @@ The local database is written by the plugin with one release of the Infino engin
 
 The Infino tools search the team database. Your personal data is searched with `infino_personal_search`, a tool of the plugin's own: keyword search over your personal memory, conversations and traces. The agent has it in your own sessions, and on a profile marked personal, but never in a group chat or on a shared profile. Once a session uses it, that session's conversation and traces stay personal. A memory the session saves still follows the memory rule: it's the team's unless it's about one person.
 
-The API key reaches the server through its environment, never its command line. Hermes doesn't pass an MCP server's instructions to the model, so the plugin puts them in the system prompt.
+The API key reaches the server through its environment, never its command line. Hermes doesn't pass an MCP server's instructions to the model, so the plugin puts them in the system prompt, followed by its own note on the tables' columns and vectors.
 
 Hermes's tool search, on by default, shows the model only the name and first sentence of each MCP tool until the model asks for more. To give the model the Infino tools' full descriptions up front, turn it off:
 

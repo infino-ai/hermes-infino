@@ -38,8 +38,7 @@ def parent_note(parent: str) -> str:
         "has done so far is in Infino: its prompt, every message, and every tool call with its result, in "
         "the `conversations` table (full text; a long message is several rows of one `row_id`, numbered "
         "by `chunk`). Read it before you start, with the Infino tools' `infino_sql`:\n"
-        "SELECT seq, chunk, role, content, tool_name, tool_args, tool_result FROM conversations "
-        f"WHERE session_id = {tables.sql_string(parent)} ORDER BY seq, chunk\n"
+        f"{tables.session_sql(tables.sql_string(parent))}\n"
         "Work from what it already knows: do not read again what it has read, or run again what it has "
         "run, unless you need to."
     )

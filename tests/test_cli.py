@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_infino import cli, config, tables
+from hermes_infino import cli, config, mcp_launch, tables
 
 from .helpers import PERSONAL_DB, TEAM_DB, local, make_manager, personal_rows, sign_in, write_tools_setting
 
@@ -73,6 +73,29 @@ def test_status_counts_what_is_kept_here(home, tmp_path, capsys):
     assert "memory         1 rows" in team
     assert "memory         1 rows" in personal and "conversations  0 rows" in personal
     assert "memory vectors on (local model)" in out
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_status_says_why_the_tools_of_an_install_from_before_the_move_do_not_start(home, platform, tmp_path, capsys,
+                                                                                  signed_in):
+    """An upgrade from 0.5 has INFINO_CLIENT in the tools' block and no
+    INFINO_TOOLS: the launcher stops, and Hermes shows its reason only in a
+    log. `status` gives the launcher's own words."""
+    if signed_in:
+        sign_in(tmp_path, platform)
+    write_tools_setting(tmp_path, "INFINO_CLIENT: /opt/client/dist/cli.js")
+    assert run("status") == 0
+    out = capsys.readouterr().out
+    said_by_the_launcher = mcp_launch.no_server({"INFINO_CLIENT": "/opt/client/dist/cli.js"})
+    assert "INFINO_TOOLS is not set" in said_by_the_launcher and "INFINO_CLIENT is set" in said_by_the_launcher
+    assert f"tools            not started: {said_by_the_launcher}" in out
+    # With the server's path set, or on an install that never had the tools, there is nothing to say.
+    (tmp_path / "config.yaml").write_text(
+        "mcp_servers:\n  infino:\n    command: hermes\n    env:\n"
+        "      INFINO_CLIENT: /opt/client/dist/cli.js\n      INFINO_TOOLS: /opt/server/dist/index.js\n")
+    assert run("status") == 0 and "not started" not in capsys.readouterr().out
+    (tmp_path / "config.yaml").unlink()
+    assert run("status") == 0 and "not started" not in capsys.readouterr().out
 
 
 def test_status_signed_in_says_how_far_behind_the_cloud_is(home, platform, tmp_path, capsys):
