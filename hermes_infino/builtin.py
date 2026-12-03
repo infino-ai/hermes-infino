@@ -515,7 +515,13 @@ def _drop_stale(notes: dict, home: Path) -> bool:
 
 def held_for_approval(home: Path) -> Optional[set[str]]:
     """The entries the memory writes Hermes holds for approval would write
-    (`/memory pending`), stripped; None when they cannot be read."""
+    (`/memory pending`), stripped; None when they cannot be read. A held
+    write is matched by its text alone: Hermes keeps no session or chat with
+    it, and approving it writes the file with no tool hook. So the owner's
+    own held write of a group entry's text keeps that group's marked note,
+    and once approved it is taken out of the file as the group's, recalled
+    only there. That is the side of the doubt that keeps a group's note out
+    of every chat."""
     found: set[str] = set()
     folder = Path(home).joinpath(*HELD_WRITES_DIR)
     try:

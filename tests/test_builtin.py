@@ -635,21 +635,21 @@ def test_a_note_made_while_its_entry_is_taken_out_is_kept(tmp_path):
     assert sorted(builtin.writers(state, tmp_path)["memory"][GROUP_NOTE]) == sorted([GROUP_CHAT, OTHER_CHAT])
 
 
-def test_a_note_whose_entry_a_held_write_carries_is_kept_until_the_write_is_settled(tmp_path):
+def test_a_note_whose_entry_a_held_write_carries_is_kept_until_the_write_is_settled(home, tmp_path):
     # Hermes holds the write for approval (`/memory pending`): approved, it
-    # writes the entry again, as the group's.
+    # writes the entry again, as the group's. The write is held by Hermes
+    # itself (HERMES_HOME is tmp_path), so a move of its records is caught.
+    from tools import write_approval
     state = config.state_dir(tmp_path)
     builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
     write_file(tmp_path, "memory", [GROUP_NOTE])
     builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, builtin.writer_notes(state, tmp_path))
     write_file(tmp_path, "memory", [])
-    held = tmp_path.joinpath(*builtin.HELD_WRITES_DIR) / "a1b2c3d4.json"
-    held.parent.mkdir(parents=True)
-    held.write_text(json.dumps({"id": "a1b2c3d4", "payload": {"action": "batch", "target": "memory", "operations": [
-        {"action": "add", "content": GROUP_NOTE}]}}))
+    held = write_approval.stage_write(write_approval.MEMORY, {"action": "batch", "target": "memory", "operations": [
+        {"action": "add", "content": GROUP_NOTE}]}, summary="", origin="background_review")
     builtin.drop_writers(state, tmp_path)
     assert builtin.writers(state, tmp_path)["memory"][GROUP_NOTE] == [GROUP_CHAT]
-    held.unlink()  # rejected
+    assert write_approval.discard_pending(write_approval.MEMORY, held["id"])  # rejected
     assert GROUP_NOTE not in builtin.writers(state, tmp_path).get("memory", {})
 
 

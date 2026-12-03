@@ -1085,6 +1085,11 @@ class InfinoMemoryProvider(MemoryProvider):
             return
         if removed:
             logger.info("infino: took %d entries that are not the owner's out of the built-in memory files", removed)
+        # An owner's write of the same text that lands between the take-out and
+        # this drop is noted by nothing (the owner's turns are not), so the
+        # drop finds the entry held and keeps the group's marked note: the
+        # next comparison takes the owner's entry out as the group's. The
+        # window is two local file operations wide.
         try:
             builtin.drop_writers(state_dir, home)
         except Exception as e:  # marked: the next read of the notes drops it (builtin.writer_notes)
