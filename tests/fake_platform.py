@@ -5,7 +5,10 @@ same status codes the platform documents (409 with Retry-After on a busy
 table, 400 for a hybrid search the deployment cannot embed, 403 for an
 embedding column an account cannot have, 400 for one a deployment with no
 embedding server cannot, 404 for a delete in a database or table that does
-not exist, 413 for an append a busy worker's memory budget cannot take).
+not exist, 413 for an append a busy worker's memory budget cannot take). A
+caller's own vector column (`{"type": "vector", "dim": n}`) takes rows only
+with a vector of its width, and is searched only with one (`vector_query`):
+the platform embeds text only for an embedding column.
 Search is a naive keyword match:
 these tests check the plugin's logic, not ranking. The real platform is
 exercised by the end-to-end test on a Hermes install.
@@ -55,6 +58,7 @@ class FakePlatform:
         self.reranked: list[dict] = []  # each reranked search's body
         self.hybrid_statuses: list[int] = []  # the next hybrid searches of `memory` answer these, in order
         self.hybrid_tables: list[str] = []  # the table of every hybrid search, in order
+        self.hybrid_bodies: list[dict] = []  # the body of every hybrid search, in order
         self.failed_deletes = 0        # next N deletes answer 500
         self.refused_marker = None     # an append carrying a row with this text answers refused_status
         self.refused_status = 400
@@ -251,6 +255,12 @@ class FakePlatform:
             for index in (body.get("indexes") or {}).get("vector", []):
                 if types.get(index["column"]) == "embedding":  # indexed by itself on the platform
                     return 400, {"error": f'indexes.vector names "{index["column"]}", an embedding column'}, None
+                if types.get(index["column"]) != "vector":
+                    return 400, {"error": f'indexes.vector column "{index["column"]}" must be declared '
+                                          '{"type": "vector", "dim": n} in the schema'}, None
+                [dim] = [f["dim"] for f in body["schema"] if f["name"] == index["column"]]
+                if index.get("dim", dim) != dim:
+                    return 400, {"error": f'indexes.vector dim {index["dim"]} is not the column\'s {dim}'}, None
             tables[body["table_name"]] = []
             self.schemas[(db, body["table_name"])] = body["schema"]
             return 200, {}, None
@@ -267,6 +277,15 @@ class FakePlatform:
                 return self.refused_status, {"error": "row refused"}, None
             if params["table"] not in tables:
                 return 404, {"error": f"no table {params['table']}"}, None
+            for f in self.schemas.get((db, params["table"]), []):
+                if f["type"] != "vector":
+                    continue
+                for r in body["data"]:
+                    v = r.get(f["name"])
+                    if v is None and f.get("nullable", True):
+                        continue
+                    if not isinstance(v, list) or len(v) != f["dim"]:
+                        return 400, {"error": f'column "{f["name"]}" takes a vector of {f["dim"]} floats'}, None
             rows = tables[params["table"]]
             for r in body["data"]:
                 rows.append({"_id": str(len(rows)), **r})
@@ -288,11 +307,19 @@ class FakePlatform:
                 return 400, {"error": "no embedding server"}, None
             if op == "hybrid_search":
                 self.hybrid_tables.append(body["table_name"])
+                self.hybrid_bodies.append(body)
             if op == "hybrid_search" and self.hybrid_statuses and body["table_name"] == "memory":
                 return self.hybrid_statuses.pop(0), {"error": "scripted"}, None
             schema = self.schemas.get((db, body["table_name"]), [])
             if op == "hybrid_search" and not any(f["name"] == body["vector_field"] for f in schema):
                 return 400, {"error": f"no column {body['vector_field']}"}, None
+            if op == "hybrid_search":
+                [field] = [f for f in schema if f["name"] == body["vector_field"]]
+                if "vector_text" in body and field["type"] != "embedding":
+                    return 400, {"error": f"vector_text: {body['vector_field']} is not an embedding column; "
+                                          "send vector_query"}, None
+                if "vector_query" in body and len(body["vector_query"]) != field.get("dim"):
+                    return 400, {"error": f"vector_query is not {body['vector_field']}'s width"}, None
             text = body.get("text_query") or body.get("query") or ""
             field = body.get("text_field") or body.get("field_name")
             words = {w.lower() for w in re.findall(r"\w+", text)}

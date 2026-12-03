@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from . import chats, tables
+from . import chats, embed, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .local import LocalStore
 
@@ -158,6 +158,24 @@ class Recaller:
         self._keyword_only: set[tuple[str, str]] = set()
         # Cloud databases whose deployment said it runs no triage pass.
         self._no_rerank: set[str] = set()
+        # Whether this machine embeds for each (database, table): it has
+        # tables.LOCAL_EMBEDDING_COLUMN, which the platform has no model for.
+        self._embedded_here: dict[tuple[str, str], bool] = {}
+
+    def _embeds_here(self, database: str, table: str) -> bool:
+        """Whether `table` in `database` is embedded by this machine, asked of
+        the cloud once (a table's kind never changes); a platform-embedded
+        table when the cloud cannot say, as every table was before."""
+        key = (database, table)
+        if key not in self._embedded_here:
+            assert self._cloud is not None
+            try:
+                self._embedded_here[key] = tables.LOCAL_EMBEDDING_COLUMN in self._cloud.column_names(database, table)
+            except Exception as e:
+                logger.info("infino: could not read %s.%s's columns (%s); searching it as the platform embeds it",
+                            database, table, e)
+                return False
+        return self._embedded_here[key]
 
     def search_cloud(self, database: str, query: str, k: int = RECALL_K, rerank: bool = False,
                      table: str = tables.MEMORY) -> list[dict]:
@@ -166,15 +184,27 @@ class Recaller:
         question by the platform's triage pass and returned in its order;
         RerankUnavailable when the deployment cannot grade. Both tables are
         searched hybrid; on a deployment that refuses the vector leg (it
-        cannot embed), by keyword from then on."""
+        cannot embed), by keyword from then on. A table this machine embeds
+        for (the platform embeds nothing for the account) is searched with
+        the question embedded here, and by keyword while the local model is
+        not loaded yet."""
         assert self._cloud is not None
         question = query if rerank else None
         projection = HISTORY_PROJECTION if table == tables.HISTORY else PROJECTION
-        if (database, table) not in self._keyword_only:
+        here = self._embeds_here(database, table)
+        vector = None
+        if here:
+            model = embed.ready()
+            if model is None:
+                embed.load_in_background()
+            else:
+                vector = model([query])[0]
+        if (database, table) not in self._keyword_only and (vector is not None or not here):
             try:
                 return self._cloud.hybrid_search(
                     database, table, query, text_field=tables.MEMORY_TEXT_COLUMN,
-                    vector_field=tables.EMBEDDING_COLUMN, k=k, projection=projection, rerank=question)
+                    vector_field=tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN, k=k,
+                    projection=projection, rerank=question, vector=vector)
             except InfinoError as e:
                 if rerank and rerank_unavailable(e):
                     raise RerankUnavailable(str(e)) from e

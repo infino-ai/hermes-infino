@@ -63,8 +63,9 @@ ABOUT = "About "
 ABOUT_END = ": "
 # Beside the plugin's databases: the entries of the memory files that a turn
 # which was not the owner's own wrote, with the group chats such turns were in
-# (JSON: target -> entry -> {"chats": [chat key...], "at": milliseconds}), and
-# the lock its writers take.
+# (JSON: target -> entry -> {"chats": [chat key...], "at": milliseconds}, and
+# "out": milliseconds on a note whose entry was taken out of its file and that
+# nothing has noted since), and the lock its writers take.
 WRITERS = "builtin_writers.json"
 WRITERS_LOCK = "builtin_writers.lock"
 # The most a reader or writer of that note waits for another process holding
@@ -80,6 +81,9 @@ EARLIER_WRITERS = "review_chats.json"
 # How long a note of an entry no file holds is kept: Hermes may hold a write for
 # approval (`/memory pending`) before it reaches the file.
 WRITER_NOTE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
+# Where Hermes keeps the memory writes it holds for approval, under its home:
+# one JSON record each, the write's arguments under "payload".
+HELD_WRITES_DIR = ("pending", "memory")
 # The memory tool's operations that write their `content` as an entry whole: an
 # add, and a replace (one Hermes held for approval before it took replace away).
 WHOLE_ENTRY_ACTIONS = ("add", "replace")
@@ -419,25 +423,122 @@ def note_writers(state_dir: Path, home: Path, target: str, entries: list[str], c
             if chat and chat not in note["chats"]:
                 note["chats"].append(chat)
             note["at"] = now
+            note.pop("out", None)  # written again: no longer one to drop
         _write_writers(state_dir, notes)
+
+
+def mark_taken_out(state_dir: Path, home: Path, taken_out: dict[str, list[str]],
+                   seen: dict[str, dict[str, dict]]) -> dict[str, list[str]]:
+    """Mark the notes of entries about to be taken out of their files (target
+    -> entries), so that once an entry has left its file its note is dropped
+    (drop_writers, writer_notes): the row that keeps it for its chat has what
+    the note said, and a note left behind would take a later entry of the same
+    text, the owner's own, for that chat's. Only a note still as the
+    comparison read it (`seen`, from writer_notes) is marked: one noted since
+    is a write in flight in another session, which the comparison has not
+    seen, and its entry stays in the file until the next comparison. Returns
+    the entries marked, the ones to take out. Raises when the note cannot be
+    read or written."""
+    marked: dict[str, list[str]] = {}
+    with lock(state_dir, WRITERS_LOCK, WRITERS_LOCK_WAIT_S):
+        notes, changed = _read_writers(state_dir, home)
+        now = _now_ms()
+        for target, entries in taken_out.items():
+            noted = notes.get(target, {})
+            for entry in entries:
+                note, was = noted.get(entry), seen.get(target, {}).get(entry)
+                if note is None or was is None or (note["chats"], note["at"]) != (was["chats"], was["at"]):
+                    continue
+                note["out"] = now
+                marked.setdefault(target, []).append(entry)
+                changed = True
+        if changed:
+            _write_writers(state_dir, notes)
+    return marked
+
+
+def drop_writers(state_dir: Path, home: Path) -> None:
+    """Drop the notes marked taken out (mark_taken_out) whose entry has left
+    its file, and no write Hermes holds for approval carries: one that does
+    writes it again later, as its chat's. An entry its file holds again keeps
+    its note, as does every entry while the writes held cannot be read. A
+    drop that fails is done by the next read of the notes (writer_notes).
+    Raises when the note cannot be read or written."""
+    with lock(state_dir, WRITERS_LOCK, WRITERS_LOCK_WAIT_S):
+        notes, changed = _read_writers(state_dir, home)
+        if _drop_stale(notes, home) or changed:
+            _write_writers(state_dir, notes)
+
+
+def writer_notes(state_dir: Path, home: Path) -> dict[str, dict[str, dict]]:
+    """The note of writers as kept: target -> entry -> {"chats", "at", and
+    "out" when marked taken out}. Notes of entries no file holds any longer
+    are dropped once marked taken out (drop_writers) or WRITER_NOTE_KEEP_MS
+    old. Raises when the note cannot be read or set right."""
+    with lock(state_dir, WRITERS_LOCK, WRITERS_LOCK_WAIT_S):
+        notes, changed = _read_writers(state_dir, home)
+        if _drop_stale(notes, home) or changed:
+            _write_writers(state_dir, notes)
+    return notes
 
 
 def writers(state_dir: Path, home: Path) -> dict[str, dict[str, list[str]]]:
     """The noted writers of the memory files' entries: target -> entry -> the
-    group chats of the turns that wrote it ([] for none). Notes of entries no
-    file holds any longer are dropped once WRITER_NOTE_KEEP_MS old. Raises
-    when the note cannot be read or set right."""
-    with lock(state_dir, WRITERS_LOCK, WRITERS_LOCK_WAIT_S):
-        notes, changed = _read_writers(state_dir, home)
-        held = {target: set(read_entries(home, target) or ()) for target in FILES}
-        oldest = _now_ms() - WRITER_NOTE_KEEP_MS
-        for target, noted in notes.items():
-            for entry in [e for e, note in noted.items() if e not in held.get(target, ()) and note["at"] < oldest]:
-                del noted[entry]
-                changed = True
-        if changed:
-            _write_writers(state_dir, notes)
+    group chats of the turns that wrote it ([] for none); see writer_notes.
+    Raises when the note cannot be read or set right."""
+    return chats_of(writer_notes(state_dir, home))
+
+
+def chats_of(notes: dict[str, dict[str, dict]]) -> dict[str, dict[str, list[str]]]:
+    """target -> entry -> the noted group chats, of a note of writers."""
     return {target: {entry: list(note["chats"]) for entry, note in noted.items()} for target, noted in notes.items()}
+
+
+def _drop_stale(notes: dict, home: Path) -> bool:
+    """Drop, in place, the notes of entries no file holds: those marked taken
+    out that no write held for approval carries, and those WRITER_NOTE_KEEP_MS
+    old. Whether any was dropped."""
+    held = {target: set(read_entries(home, target) or ()) for target in FILES}
+    oldest = _now_ms() - WRITER_NOTE_KEEP_MS
+    awaiting: Optional[set[str]] = None
+    dropped = False
+    for target, noted in notes.items():
+        for entry in [e for e in noted if e not in held.get(target, ())]:
+            note = noted[entry]
+            if "out" in note and awaiting is None:
+                awaiting = held_for_approval(home)
+            if note["at"] < oldest or ("out" in note and awaiting is not None and entry not in awaiting):
+                del noted[entry]
+                dropped = True
+    return dropped
+
+
+def held_for_approval(home: Path) -> Optional[set[str]]:
+    """The entries the memory writes Hermes holds for approval would write
+    (`/memory pending`), stripped; None when they cannot be read. A held
+    write is matched by its text alone: Hermes keeps no session or chat with
+    it, and approving it writes the file with no tool hook. So the owner's
+    own held write of a group entry's text keeps that group's marked note,
+    and once approved it is taken out of the file as the group's, recalled
+    only there. That is the side of the doubt that keeps a group's note out
+    of every chat."""
+    found: set[str] = set()
+    folder = Path(home).joinpath(*HELD_WRITES_DIR)
+    try:
+        records = sorted(folder.glob("*.json")) if folder.is_dir() else []
+        for path in records:
+            record = json.loads(path.read_text(encoding="utf-8-sig"))
+            payload = record.get("payload") if isinstance(record, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            ops = payload.get("operations")
+            for op in [payload, *(ops if isinstance(ops, list) else [])]:
+                if isinstance(op, dict) and isinstance(op.get("content"), str) and op["content"].strip():
+                    found.add(op["content"].strip())
+    except (OSError, ValueError) as e:
+        logger.info("infino: could not read the memory writes held for approval: %s", e)
+        return None
+    return found
 
 
 def _now_ms() -> int:
@@ -480,7 +581,8 @@ def _parsed(text: str) -> dict:
         if target not in FILES or not isinstance(noted, dict):
             raise ValueError(f"not a memory file: {target!r}")
         for note in noted.values():
-            if not isinstance(note.get("chats"), list) or not isinstance(note.get("at"), int):
+            if (not isinstance(note.get("chats"), list) or not isinstance(note.get("at"), int)
+                    or not isinstance(note.get("out", 0), int)):
                 raise ValueError("not a writer's note")
     return notes
 

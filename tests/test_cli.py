@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_infino import cli, config, tables
+from hermes_infino import cli, config, embed, tables
 
-from .helpers import PERSONAL_DB, TEAM_DB, local, make_manager, personal_rows, sign_in, write_tools_setting
+from .helpers import (PERSONAL_DB, TEAM_DB, fake_embed, local, make_manager, personal_rows, sign_in,
+                      write_tools_setting)
 
 # A port nothing listens on.
 DEAD_URL = "http://127.0.0.1:9"
@@ -112,13 +113,56 @@ def test_status_says_the_cloud_searches_memory_by_vector(home, platform, tmp_pat
     assert "memory search  keyword and vector (the cloud embeds memories)" in out
 
 
-def test_status_says_when_the_cloud_searches_memory_by_keyword_only(home, platform, tmp_path, capsys):
-    # An account the platform gives no embeddings: `memory` is made without its
-    # embedding column, and status must not claim the cloud embeds.
+def test_status_says_when_this_machine_embeds_for_the_cloud(home, platform, tmp_path, capsys):
+    # An account the platform gives no embeddings: `memory` is made with the
+    # column this machine fills, and status must not claim the cloud embeds.
     platform.no_embedder = True
     out = _status_after_a_sync(tmp_path, platform, capsys)
-    assert "memory search  keyword only" in out
+    assert "memory search  keyword and vector (this machine embeds memories" in out
     assert "the cloud embeds" not in out
+
+
+def _remembered_then_signed_in_without_the_model(tmp_path, platform, monkeypatch, load) -> None:
+    """A memory kept before sign-in, on an account the platform embeds nothing
+    for, in a process whose local model is not loaded: `load` stands in for
+    loading it, and nothing is downloaded yet."""
+    platform.no_embedder = True
+    m, _ = make_manager(tmp_path)
+    m.handle_tool_call("infino_remember", {"content": "deploys go out on Tuesdays"})
+    sign_in(tmp_path, platform)
+    embed.use(None)
+    monkeypatch.setattr(embed, "_load", load)
+    monkeypatch.setattr(embed, "cached", lambda: False)
+
+
+def test_sync_loads_the_model_this_machine_embeds_with_before_it_pushes(home, platform, tmp_path, capsys,
+                                                                        monkeypatch):
+    # A one-shot process ends before a background load would: sync loads the
+    # model first, so the rows it embeds go now, not never.
+    _remembered_then_signed_in_without_the_model(tmp_path, platform, monkeypatch, lambda: fake_embed)
+    assert run("sync") == 0
+    out = capsys.readouterr().out
+    assert "Downloading the embedding model" in out
+    assert "(1 rows pushed)" in out and "could not load" not in out
+    [row] = platform.rows(TEAM_DB, tables.MEMORY)
+    assert row[tables.LOCAL_EMBEDDING_COLUMN] == fake_embed(["deploys go out on Tuesdays"])[0]
+
+
+def test_sync_says_the_rows_wait_when_the_model_cannot_load_and_status_counts_them(home, platform, tmp_path,
+                                                                                   capsys, monkeypatch):
+    def offline():
+        raise OSError("no network")
+
+    _remembered_then_signed_in_without_the_model(tmp_path, platform, monkeypatch, offline)
+    assert run("sync") == 1
+    out = capsys.readouterr().out
+    assert "The cloud has everything kept here (" not in out
+    assert "the embedding model could not load (no network); `hermes infino sync` tries again" in out
+    assert platform.rows(TEAM_DB, tables.MEMORY) == []
+    assert run("status") == 0
+    out = capsys.readouterr().out
+    assert f"memory         1 rows not in {TEAM_DB} yet (they wait for the local model: below)" in out
+    assert "local model    not downloaded yet" in out
 
 
 def test_status_before_the_first_sync_does_not_guess_the_cloud_search(home, platform, tmp_path, capsys):
