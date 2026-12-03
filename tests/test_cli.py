@@ -143,7 +143,7 @@ def test_sync_loads_the_model_this_machine_embeds_with_before_it_pushes(home, pl
     assert run("sync") == 0
     out = capsys.readouterr().out
     assert "Downloading the embedding model" in out
-    assert "The cloud has everything kept here (1 rows pushed)." in out
+    assert "(1 rows pushed)" in out and "could not load" not in out
     [row] = platform.rows(TEAM_DB, tables.MEMORY)
     assert row[tables.LOCAL_EMBEDDING_COLUMN] == fake_embed(["deploys go out on Tuesdays"])[0]
 
