@@ -28,11 +28,11 @@ Each forget writes the ids of the rows it deletes, and nothing else of them, to 
 - `forgotten` lives in the same database as the rows. A database dropped and made again loses both, and every machine pushes all its rows again, forgotten ones included.
 - Where the cloud refuses to create `forgotten` (a key that may not create tables), forgets still delete, without that record.
 
-**`conversations`** logs every message of every session a person has with the agent, and who sent it. Tool calls and tool results have their own columns. A message stays in the log even after context compression or `/undo` removes it from the session. Scheduled jobs and subagents add no conversation rows; their model and tool calls are in `traces`.
+**`conversations`** logs every message of every session a person has with the agent, and who sent it. Tool calls and tool results have their own columns, kept whole (up to a million characters a cell, a bound only against a pathological value). A message stays in the log even after context compression or `/undo` removes it from the session. Scheduled jobs and subagents add no conversation rows; their model and tool calls are in `traces`.
 
 **`traces`** records every model call (model, provider, tokens, time) and every tool call (name, arguments, result, status, time). Secrets are masked the same way Hermes masks them for any memory plugin.
 
-**`skills`** holds the skills your agents share with `infino_publish_skill`. Once you sign in, every profile on the team can use them as read-only `infino:<name>` skills, from its next session. Only the profile's owner publishes: from their own sessions, and on a profile marked personal, from a direct message or a webhook route listed in `INFINO_OWNER_ROUTES`. A scheduled job publishes as the chat it was made in. One made where you weren't the one talking (an API server session, a gateway `/background` run, a Kanban worker, a message from another agent) can't publish. Group chat members, a shared profile's gateway users, hosted rooms and messages from other agents can't. Secrets are masked first. A shared skill's name can have only letters, digits, `-` and `_`, the only names Hermes loads a plugin's skills under. Set `INFINO_TEAM_SKILLS=off` to keep a profile to its own skills.
+**`skills`** holds the skills your agents share with `infino_publish_skill`. Once you sign in, every profile on the team can use them as read-only `infino:<name>` skills, from its next session. They don't show in `hermes skills list`, which lists installed skills; ask the agent for one by its name. Only the profile's owner publishes: from their own sessions, and on a profile marked personal, from a direct message or a webhook route listed in `INFINO_OWNER_ROUTES`. A scheduled job publishes as the chat it was made in. One made where you weren't the one talking (an API server session, a gateway `/background` run, a Kanban worker, a message from another agent) can't publish. Group chat members, a shared profile's gateway users, hosted rooms and messages from other agents can't. Secrets are masked first. A shared skill's name can have only letters, digits, `-` and `_`, the only names Hermes loads a plugin's skills under. Set `INFINO_TEAM_SKILLS=off` to keep a profile to its own skills.
 
 A turn and its traces share a `session_id` and a `turn_id`, so you can join them. Every row has a `row_id`.
 
@@ -81,6 +81,11 @@ Once you sign in:
 
 - Every row is written to your machine first. It reaches the cloud a few seconds later, and Hermes sends whatever is left before it exits, waiting up to about ten seconds for the cloud. Anything still left goes with the next sync.
 - If the cloud is down, nothing is lost. The sync picks up where it stopped.
+- A turn's messages are written as they happen, not when the turn ends: its prompt as it starts, each reply of the model and each tool's result as they come. A long turn, a review or a fix that runs for half an hour, is in the cloud while it runs, where another agent reads it. (A gateway, which serves several people's sessions, writes each turn whole.)
+- A subagent Hermes starts gets its parent's tools but none of its conversation, only the brief the parent writes. With the parent's turn in `conversations` as it runs, the subagent's first message says which session started it and how to read it with the Infino tools, and the parent's rows are sent to the cloud as the subagent starts. The subagent's own messages are kept too, under its own session.
+- When 700 rows or more of a table are waiting, as when you first sign in on a machine with history, they go up as one load job, the way SuperGrep sends a large index: the platform embeds them across its hosts at once, where appends would take them a batch at a time. Fewer rows go as appends, which land in under a second. A load goes on in the cloud even if Hermes stops waiting or exits, so the next sync waits for it to finish before sending any of its rows again; a load that fails, or is cancelled after an hour, sends nothing twice: the next sync sends its rows as appends, checking which ones the cloud already has. Where the cloud takes no load from your key, every row goes as appends.
+- The cloud embeds `memory` and its earlier versions in `memory_history`, and every shared skill's description and text in `skills`, so they are found by meaning as well as by their words. Recall searches current memories and earlier versions both ways. `conversations` and `traces` are searched by keyword: set `INFINO_EMBED_TRANSCRIPTS=on` to have the cloud embed every message and tool result, and every call's arguments and result, too. They are by far the largest tables, so that is the bulk of the embedding, and while the cloud cannot embed, their rows wait on your machine. The setting counts when a table is made, by the first machine that syncs to it; a table keeps the kind it was made with.
+- A long message or tool result is kept whole on your machine and goes to the cloud as chunks: rows that share the message's `row_id`, numbered by `chunk`, cut the way SuperGrep cuts a file for its index (markdown at its headings, other text in overlapping line windows), so each chunk is indexed (and, with `INFINO_EMBED_TRANSCRIPTS=on`, embedded) whole, and nothing past a length limit is dropped. The cut is made by the Infino client's `chunk` command (the client `INFINO_CLIENT` names); a client built before that command sends long text whole. A message's chunks go up together or not at all, and a table made before chunks existed takes them without a schema change, so a key that can write but not manage the database syncs as before.
 - If the cloud refuses a row, it stays on your machine. `hermes infino status` counts such rows, names the file that lists them, and shows how far behind the cloud is in the sync.
 - Forgetting a memory deletes it from the cloud too.
 - The cloud embeds memories itself, so your machine no longer has to embed locally. That needs embeddings turned on for your Infino account. Without them, the team's `memory` table is made without its embedding column the first time the plugin syncs, and recall in the cloud matches a memory's words, not its meaning. `hermes infino status` shows which (`memory search`). Ask for embeddings before you first sign in: a table made without the column keeps searching by keyword.
@@ -106,6 +111,8 @@ A version older than this one does not know `memory_history` or `forgotten`. It 
 You need:
 
 - Hermes, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7 and 0.23.0.
+- To share memory with a team: an Infino API key and the name of your team's database. Ask your Infino contact, or a teammate who has them. Without a key, everything works on your machine alone.
+
 **1. Install the Infino client.** The client is [SuperGrep](https://github.com/infino-ai/supergrep), published on npm as `@infino-ai/code-context`. It needs Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
 
 ```bash
@@ -132,11 +139,17 @@ hermes config set mcp_servers.infino.connect_timeout 120
 
 Hermes starts the tools inside its own environment, with the Node its installer keeps. To use another Node, set `INFINO_NODE` in the same `env` block.
 
-**4. Start `hermes`.** The first start downloads the embedding model in the background (about 90 MB, once). Until it's ready, recall uses keyword search.
+**4. Say who you are.** Teammates read each other's memories, and each memory names its author. The author is the profile's name unless you set one, so on a team where everyone uses the `default` profile, every memory is from "default". Set your name:
+
+```bash
+hermes config set INFINO_AUTHOR Dana
+```
+
+**5. Start `hermes`.** The first start downloads the embedding model in the background (about 90 MB, once). Until it's ready, recall uses keyword search.
 
 ## Signing in
 
-`hermes infino login` creates a free account, on a platform that offers them, or joins your team with a key a teammate gives you.
+`hermes infino login` creates a free account, on a platform that offers them, or joins your team with a key a teammate gives you. The default platform, `https://api.platform.infino.ws`, gives out no free accounts: sign in there with a key.
 
 ```bash
 hermes infino login                                         # create a free account, where the platform offers them
@@ -237,7 +250,7 @@ Hermes tells the plugin which chat a message came from. Any chat that isn't a di
 Hermes runs the Infino client as an MCP server, started with `hermes infino mcp` from the `mcp_servers.infino` entry in `config.yaml`. Its tools depend on whether you're signed in:
 
 - **Not signed in:** `search`, `find`, `sql` and `read`, over the database on your machine.
-- **Signed in:** `search`, `find`, `sql` and `join_keys`, over your team's database in the cloud. The tools read only that database, and none of them writes to it.
+- **Signed in:** `search`, `find`, `sql`, `join_keys` and `describe_columns`, over your team's database in the cloud. The tools read only that database, and none of them writes to it.
 
 The Infino tools search the team database. Your personal data is searched with `infino_personal_search`, a tool of the plugin's own: keyword search over your personal memory, conversations and traces. The agent has it in your own sessions, and on a profile marked personal, but never in a group chat or on a shared profile. Once a session uses it, that session's conversation and traces stay personal. A memory the session saves still follows the memory rule: it's the team's unless it's about one person.
 

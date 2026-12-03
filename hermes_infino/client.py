@@ -8,6 +8,8 @@ only: the cloud needs nothing beyond Python itself.
 Every append is a commit on the platform, and a table takes one write at a
 time: a concurrent write gets 409 with `Retry-After`, and a database whose
 workers are still starting gets 503 with `Retry-After`. Both are retried here.
+Many rows at once go by a platform load job instead (`load`), as the Infino
+client's index sends a large write.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,27 @@ MAX_RETRIES = 5
 DEFAULT_RETRY_AFTER_S = 1.0
 # Upper bound on any single wait, so a large Retry-After cannot stall a turn.
 MAX_RETRY_WAIT_S = 10.0
+# Seconds to wait for a load's rows file to upload.
+UPLOAD_TIMEOUT_S = 300.0
+# How often a load is asked how it stands, and how long it may take before the
+# wait gives up on it (it goes on on the platform; the caller treats its rows
+# as unsure).
+LOAD_POLL_S = 2.0
+LOAD_WAIT_S = 30 * 60.0
+# A load's states while it may still write the table, and those of one whose
+# rows landed. A `stopped` load may still write it too: the platform may
+# offer it again, from where it stopped, until it is cancelled.
+LIVE_LOAD_STATES = ("admitting", "pending", "running", "cancelling")
+STOPPED_LOAD_STATE = "stopped"
+LANDED_LOAD_STATES = ("succeeded", "synced")
+# What the upload or load routes answer when this platform, or this key, takes
+# no load of these rows: no such route (404, 405, 501), or a refusal of this
+# upload or load (400, 403: an upload the platform does not accept from here,
+# an account it gives no loads, a table of another shape). Nothing was loaded,
+# and the rows go by appends.
+NO_LOADS_STATUSES = (400, 403, 404, 405, 501)
+# What a load's start answers while another load of the table is running.
+LOAD_BUSY_STATUS = 409
 
 
 class InfinoError(Exception):
@@ -43,6 +67,20 @@ class InfinoError(Exception):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
         self.message = message
+
+
+class LoadsUnsupported(InfinoError):
+    """The platform takes no load of these rows from this key: its upload or
+    load route is not there, or refused them. Nothing was loaded."""
+
+
+class LoadBusy(InfinoError):
+    """Another load of the table is running, so this one was not started."""
+
+
+class LoadFailed(InfinoError):
+    """A load ended without landing its rows. Some of them may be in the
+    table: a load keeps what it committed before it failed."""
 
 
 class InfinoClient:
@@ -128,6 +166,117 @@ class InfinoClient:
             params={"table": table},
             body={"data": rows},
         )
+
+    def load(self, database: str, table: str, rows: list[dict[str, Any]], *,
+             poll_s: Optional[float] = None, wait_s: Optional[float] = None) -> None:
+        """Append rows by a platform load job, as the Infino client's index
+        sends a large write: `upload`, `start_load`, then `wait_for_load`. The
+        table keeps its columns and indexes, and its rows land as sent.
+        Raises as those do."""
+        if not rows:
+            return
+        prefix = self.upload(database, table, rows)
+        self.start_load(database, table, prefix)
+        self.wait_for_load(database, table, prefix, poll_s=poll_s, wait_s=wait_s)
+
+    def upload(self, database: str, table: str, rows: list[dict[str, Any]]) -> str:
+        """Upload rows for a load, as one NDJSON file, into the database's
+        storage (`POST /v1/hydrate/{db}/uploads`, then a PUT to the session it
+        opens, which carries no key); the upload's prefix, which names this
+        load from then on. Raises LoadsUnsupported when either step is refused
+        (NO_LOADS_STATUSES): nothing is loaded, and the rows go by appends."""
+        data = "".join(json.dumps(r, default=str) + "\n" for r in rows).encode()
+        name = f"{table}-{uuid.uuid4().hex}.ndjson"
+        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(self._url))
+        try:
+            opened = self._request("POST", f"/v1/hydrate/{_q(database)}/uploads",
+                                   body={"origin": origin, "files": [{"name": name, "size": len(data)}]})
+        except InfinoError as e:
+            if e.status in NO_LOADS_STATUSES:
+                raise LoadsUnsupported(e.status, e.message) from None
+            raise
+        files = opened.get("files") if isinstance(opened, dict) else None
+        prefix = opened.get("prefix") if isinstance(opened, dict) else None
+        if not isinstance(files, list) or len(files) != 1 or not isinstance(prefix, str) or not prefix.strip("/"):
+            raise InfinoError(0, f"the platform opened {len(files) if isinstance(files, list) else 0} "
+                                 "upload sessions for 1 file, or named no prefix")
+        self._put(files[0]["url"], data)
+        return prefix
+
+    def start_load(self, database: str, table: str, prefix: str) -> None:
+        """Load the upload at `prefix` into `table` with `if_exists: append`
+        (`POST /v1/hydrate/{db}`). Raises LoadsUnsupported when the load is
+        refused (NO_LOADS_STATUSES) and LoadBusy while another load of the
+        table runs: neither started a load. Any other failure, an unanswered
+        request among them, may have started it."""
+        try:
+            self._request("POST", f"/v1/hydrate/{_q(database)}", body={
+                "table": table, "source": {"kind": "prefix", "prefix": prefix}, "format": "ndjson",
+                "if_exists": "append"})
+        except InfinoError as e:
+            if e.status in NO_LOADS_STATUSES:
+                raise LoadsUnsupported(e.status, e.message) from None
+            if e.status == LOAD_BUSY_STATUS:
+                raise LoadBusy(e.status, e.message) from None
+            raise
+
+    def load_state(self, database: str, table: str, prefix: str) -> Optional[str]:
+        """Where the load of `table` from the upload at `prefix` stands, as
+        the platform's record of it says (`GET /v1/hydrate/{db}?table=`); None
+        when there is no record of it. A table keeps one load record, of
+        whichever load came last, so a record of another upload (`is_load_of`)
+        is none of this load: it has not been recorded yet, or it ended and
+        another load's record replaced it."""
+        try:
+            record = self._request("GET", f"/v1/hydrate/{_q(database)}", params={"table": table})
+        except InfinoError as e:
+            if e.status != 404:
+                raise
+            return None
+        if not isinstance(record, dict) or not is_load_of(record, prefix):
+            return None
+        return str(record.get("state") or "")
+
+    def wait_for_load(self, database: str, table: str, prefix: str, *,
+                      poll_s: Optional[float] = None, wait_s: Optional[float] = None) -> None:
+        """Wait until the load of `table` from the upload at `prefix` has
+        landed its rows, asking every `poll_s` (LOAD_POLL_S). No record of it
+        yet is read again, as is one live or stopped (it may go on). Raises
+        LoadFailed when it ended without landing them, and TimeoutError when
+        it has not ended after `wait_s` (LOAD_WAIT_S): it goes on on the
+        platform, and may land its rows yet."""
+        poll_s = LOAD_POLL_S if poll_s is None else poll_s
+        wait_s = LOAD_WAIT_S if wait_s is None else wait_s
+        deadline = time.monotonic() + wait_s
+        while True:
+            state = self.load_state(database, table, prefix)
+            if state in LANDED_LOAD_STATES:
+                return
+            if state is not None and state not in LIVE_LOAD_STATES and state != STOPPED_LOAD_STATE:
+                raise LoadFailed(0, f"the load of {table} ended {state or 'with no state'}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"the load of {table} from {prefix} had not ended after {wait_s:.0f} s "
+                                   f"({state or 'no record of it yet'})")
+            time.sleep(poll_s)
+
+    def cancel_load(self, database: str, table: str) -> None:
+        """Cancel the table's load (`DELETE /v1/hydrate/{db}?table=`): a live
+        one stops at its next commit, and a stopped one is not offered again."""
+        self._request("DELETE", f"/v1/hydrate/{_q(database)}", params={"table": table})
+
+    def _put(self, url: str, data: bytes) -> None:
+        """PUT `data` to an upload session the platform opened; the session's
+        URL is its credential, so no key goes with it. A refusal of it is
+        LoadsUnsupported, as the session's opening would be."""
+        req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Length": str(len(data))})
+        try:
+            with urllib.request.urlopen(req, timeout=max(self._timeout, UPLOAD_TIMEOUT_S)) as resp:
+                resp.read()
+        except urllib.error.HTTPError as e:
+            message = e.read().decode("utf-8", "replace")
+            if e.code in NO_LOADS_STATUSES:
+                raise LoadsUnsupported(e.code, message) from None
+            raise InfinoError(e.code, message) from None
 
     def delete(self, database: str, table: str, predicate: str) -> dict:
         return self._request(
@@ -245,6 +394,18 @@ def request_trial(url: str, database: str, timeout: float = REQUEST_TIMEOUT_S) -
     if not isinstance(out, dict) or not out.get("api_key"):
         raise InfinoError(0, f"no api_key in the trial response: {str(out)[:200]}")
     return out
+
+
+def is_load_of(record: dict, prefix: str) -> bool:
+    """Whether a load record is of the load from the upload at `prefix`: its
+    request's source prefix ends with it, trailing slashes aside (the platform
+    may store it resolved under the database's root). A record that names no
+    prefix is of no upload this client made."""
+    request = record.get("request")
+    source = request.get("source") if isinstance(request, dict) else None
+    named = source.get("prefix") if isinstance(source, dict) else None
+    wanted = prefix.rstrip("/")
+    return isinstance(named, str) and bool(wanted) and named.rstrip("/").endswith(wanted)
 
 
 def _q(segment: str) -> str:
