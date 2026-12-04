@@ -9,14 +9,16 @@ from __future__ import annotations
 import copy
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.conversation_loop import _apply_context_engine_selection
 from plugins.context_engine import _EngineCollector
 
 import hermes_infino
-from hermes_infino import context, tables
+from hermes_infino import context, privacy, tables
 from hermes_infino.context import ELIDE_STEP, FOUND_ROWS, KEEP_RESULTS, MIN_ELIDE_CHARS, InfinoContextEngine
 
-from .helpers import TEAM_DB
+from .helpers import PERSONAL_DB, TEAM_DB
 
 SESSION = "20261204_221500_abc123"
 RESULT_CHARS = 30_000  # one file read: 30 results pass ELIDE_FROM_CHARS
@@ -166,6 +168,64 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     rows = InfinoContextEngine()._search("recordApplied", SESSION)
     assert [r["seq"] for r in rows] == [8, 4]  # this session's, in the grader's order
     assert platform.reranked[-1]["rerank"]["question"] == "recordApplied"
+
+
+def keyword_conversations(platform, database: str, rows: list[dict]) -> None:
+    platform.databases.setdefault(database, {})[tables.CONVERSATIONS] = rows
+    platform.schemas[(database, tables.CONVERSATIONS)] = tables.keyword_only(tables.CONVERSATIONS_SCHEMA)
+
+
+def searched(platform) -> set[str]:
+    return {path.rsplit("/", 1)[-1] for path, _ in platform.requests if "_search/" in path}
+
+
+@pytest.mark.parametrize("how", ["personal profile", "personal search", "personal job's delivery"])
+def test_a_personal_session_is_searched_where_its_rows_go(env, platform, how):
+    """A session whose rows are written to the person's own database (privacy.py)
+    is searched there, however it became personal."""
+    env.setenv("INFINO_PERSONAL_DATABASE", PERSONAL_DB)
+    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
+    keyword_conversations(platform, PERSONAL_DB, [found_row(4, "recordApplied in the person's own tables")])
+    messages = request(results=30)
+    messages.append({"role": "user", "content": "Where is recordApplied?"})
+    if how == "personal profile":
+        env.setenv("INFINO_PERSONAL_PROFILE", "on")
+    elif how == "personal search":
+        privacy.note_personal(SESSION)  # as a call of infino_personal_search notes it
+    else:
+        env.setenv("INFINO_PERSONAL_JOBS", "email-digest")
+        messages[1]["content"] = ("Cronjob Response: email-digest\n(job_id: a1b2c3)\n-------------\n\n"
+                                  "Dr. Lee wrote about the visit.")
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    out = engine.select_context(messages)
+    assert "recordApplied in the person's own tables" in out[-1]["content"]
+    assert "as the team's tables hold it" not in out[-1]["content"]
+    assert searched(platform) == {PERSONAL_DB}
+
+
+def test_a_team_session_is_searched_in_the_teams_database(env, platform):
+    env.setenv("INFINO_PERSONAL_DATABASE", PERSONAL_DB)
+    env.setenv("INFINO_PERSONAL_JOBS", "email-digest")
+    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
+    keyword_conversations(platform, PERSONAL_DB, [found_row(4, "recordApplied in the person's own tables")])
+    messages = request(results=30)
+    messages[1]["content"] = ("Cronjob Response: weekly-report\n(job_id: d4e5f6)\n-------------\n\n"
+                              "12 deploys.")  # a job not listed as personal
+    messages.append({"role": "user", "content": "Where is recordApplied?"})
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    out = engine.select_context(messages)
+    assert "as the team's tables hold it" in out[-1]["content"]
+    assert searched(platform) == {TEAM_DB}
+
+
+def test_a_personal_session_without_a_personal_database_is_not_searched(env, platform):
+    """Its rows stay on this machine, so the team's database holds none of them."""
+    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
+    privacy.note_personal(SESSION)
+    assert InfinoContextEngine()._search("recordApplied", SESSION) == []
+    assert searched(platform) == set()
 
 
 def test_hermes_sends_what_the_engine_selects(home):

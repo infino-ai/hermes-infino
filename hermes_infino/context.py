@@ -44,7 +44,7 @@ from typing import Any, Callable, Optional
 
 from agent.context_compressor import ContextCompressor
 
-from . import config, tables
+from . import backend, config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .traces import scrub
 
@@ -223,14 +223,22 @@ class InfinoContextEngine(ContextCompressor):
     def name(self) -> str:
         return ENGINE_NAME
 
-    def _search(self, query: str, session: str) -> list[dict]:
+    def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None) -> list[dict]:
         """This session's tool results in Infino for `query`: the search's pool
         ranked for it by the platform's triage pass, best first. Nothing when
-        the profile is not signed in (the local database only)."""
+        the profile is not signed in (the local database only). A personal
+        session (decided as its rows are written, from `messages` too) is
+        searched in the person's own database, where its rows go; with none,
+        they stay on this machine, and nothing is searched."""
         s = config.load()
         if not s.signed_in:
             return []
-        database = s.personal_database if s.personal_profile and s.personal_database else s.team_database
+        if backend.for_settings(s).transcript_personal(session, messages):
+            if not s.personal_database:
+                return []
+            database = s.personal_database
+        else:
+            database = s.team_database
         client = InfinoClient(s.api_key, s.url, timeout=SEARCH_TIMEOUT_S, retries=0)
         rows = self._ranked(client, database, query, rank=True)
         return [r for r in rows if r.get("session_id") == session and r.get("role") == "tool" and r.get("tool_result")]
@@ -262,4 +270,5 @@ class InfinoContextEngine(ContextCompressor):
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
         # ContextCompressor.bind_session_state keeps the session Hermes runs it in.
-        return select(request_messages, getattr(self, "_session_id", "") or "", self._search)
+        return select(request_messages, getattr(self, "_session_id", "") or "",
+                      lambda query, session: self._search(query, session, request_messages))
