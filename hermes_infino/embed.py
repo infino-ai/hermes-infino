@@ -1,18 +1,24 @@
 """The local embedding model: all-MiniLM-L6-v2, 384 dimensions, on this machine.
 
-Used in local mode only, for the `memory` table's vectors; once signed in, the
-platform embeds with its own model. The Infino MCP server embeds its queries
-over the same local vectors with the same model file through transformers.js,
-so the two must agree: they do exactly with the full-precision file
-(`model.onnx`), and differ in the third decimal with the 8-bit one, whose
-integer kernels are not the same in the two ONNX runtimes. Hence fp32, here
-and in the server.
+Used in local mode, for the `memory` table's vectors; once signed in, the
+platform embeds with its own model, unless it embeds nothing for the account:
+then this model embeds the rows of each cloud table made with
+`local_embedding` before they go up (tables.locally_embedded). The Infino MCP
+server embeds its queries over the same local vectors with the same model file
+through transformers.js, so the two must agree: they do exactly with the
+full-precision file (`model.onnx`), and differ in the third decimal with the
+8-bit one, whose integer kernels are not the same in the two ONNX runtimes.
+Hence fp32, here and in the server.
 
 The model is downloaded from Hugging Face on first use and cached there. It is
 loaded on a background thread (`load_in_background`), never on a turn: until
 it is ready, `ready()` gives None, memories are saved without vectors (and
 embedded once it is), and recall is keyword-only. A load that failed (offline
-on first use) is not tried again for FAILED_RETRY_S.
+on first use) is not tried again for FAILED_RETRY_S. A command that runs once
+and exits (`hermes infino sync`, `login`) loads it on its own thread instead
+(`load_now`), and a session's end waits a little for a load under way
+(`wait_ready`), since rows of a table this machine embeds for cannot go up
+without it.
 """
 
 from __future__ import annotations
@@ -38,6 +44,8 @@ FAILED_RETRY_S = 600.0
 Embedder = Callable[[list[str]], list[list[float]]]
 
 _lock = threading.Lock()
+# Told when a load ends, loaded or failed (wait_ready).
+_settled = threading.Condition(_lock)
 _model: Optional[Embedder] = None
 _loading = False
 _failed_at: Optional[float] = None
@@ -84,6 +92,51 @@ def ready() -> Optional[Embedder]:
     return _model
 
 
+def cached() -> bool:
+    """Whether the model's files are downloaded already (Hugging Face's
+    cache), so a load needs no network."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        return all(isinstance(try_to_load_from_cache(MODEL, f), str) for f in (MODEL_FILE, TOKENIZER_FILE))
+    except Exception:
+        return False
+
+
+def load_now() -> Embedder:
+    """The model, loaded on this thread unless it is loaded already: for a
+    command that runs once and exits before a background load would end.
+    Raises when it cannot be loaded (no network on first use, say)."""
+    global _model, _failed_at
+    if _model is not None:
+        return _model
+    try:
+        model = _load()
+    except Exception:
+        with _lock:
+            _failed_at = time.monotonic()
+        raise
+    with _lock:
+        if _model is None:
+            _model, _failed_at = model, None
+        _settled.notify_all()
+        return _model
+
+
+def wait_ready(timeout_s: float) -> Optional[Embedder]:
+    """The model, waiting up to `timeout_s` for a load under way (one is
+    started unless it failed lately); None when it is not loaded by then."""
+    load_in_background()
+    deadline = time.monotonic() + timeout_s
+    with _lock:
+        while _model is None and _loading:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            _settled.wait(left)
+        return _model
+
+
 def load_in_background(then: Optional[Callable[[], None]] = None) -> None:
     """Load the model on a thread of its own, then call `then` (when it is
     ready). Does nothing while a load runs, or soon after one failed; calls
@@ -103,12 +156,16 @@ def load_in_background(then: Optional[Callable[[], None]] = None) -> None:
         try:
             model = _load()
         except Exception as e:
-            logger.warning("infino: the local model could not load (memories are found by keyword): %s", e)
+            logger.warning("infino: the local embedding model could not load (tried again in %d minutes; until "
+                           "then memories are found by keyword, and the rows of a cloud table this machine "
+                           "embeds for wait here): %s", FAILED_RETRY_S // 60, e)
             with _lock:
                 _loading, _failed_at = False, time.monotonic()
+                _settled.notify_all()
             return
         with _lock:
             _model, _loading, _failed_at = model, False, None
+            _settled.notify_all()
         _then(then)
 
     threading.Thread(target=run, name="infino-model-load", daemon=True).start()

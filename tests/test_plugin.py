@@ -23,7 +23,7 @@ from hermes_infino.client import InfinoClient
 from hermes_infino.local import arrow_schema, index_spec
 
 from .helpers import (DM, GROUP, OTHER_GROUP, PERSONAL_DB, SKILL_MD, TEAM_DB, end_session, hook_ctx, in_session, local,
-                      local_rows, make_manager, personal_rows, wait_for)
+                      fake_embed, local_rows, make_manager, personal_rows, wait_for)
 
 # Seconds that put a save after a forget's `stored_ms` bound.
 LATER_S = 0.01
@@ -91,16 +91,18 @@ def test_recall_falls_back_to_keyword_search(env, platform, tmp_path):
     assert "Acme renewal" in provider.prefetch("who owns the Acme renewal")
 
 
-def test_account_without_embedder_gets_keyword_only_memory(env, platform, tmp_path):
+def test_account_without_embedder_gets_memory_this_machine_embeds(env, platform, tmp_path):
     platform.no_embedder = True
     mgr, provider = make_manager(tmp_path)
     assert all(f["type"] != "embedding" for f in platform.schemas[(TEAM_DB, tables.MEMORY)])
     mgr.handle_tool_call("infino_remember", {"content": "Acme renewal is owned by support"})
     end_session(provider)
+    [row] = platform.rows(TEAM_DB, tables.MEMORY)
+    assert row[tables.LOCAL_EMBEDDING_COLUMN] == fake_embed(["Acme renewal is owned by support"])[0]
     assert "Acme renewal" in provider.prefetch("who owns the Acme renewal")
-    hybrid_calls = sum(1 for p, _ in platform.requests if "/hybrid_search/" in p)
-    provider.prefetch("Acme renewal again")
-    assert sum(1 for p, _ in platform.requests if "/hybrid_search/" in p) == hybrid_calls  # not retried
+    searches = [b for b in platform.hybrid_bodies if b["table_name"] == tables.MEMORY]
+    assert searches and all(b["vector_field"] == tables.LOCAL_EMBEDDING_COLUMN and "vector_text" not in b
+                            and b["vector_query"] == fake_embed(["who owns the Acme renewal"])[0] for b in searches)
 
 
 def test_personal_scope_goes_to_the_personal_database(env, platform, tmp_path):

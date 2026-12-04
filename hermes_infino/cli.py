@@ -161,14 +161,23 @@ def _status(args) -> int:
     print(f"signed in        {settings.url} / {settings.team_database}"
           + (f" (personal: {settings.personal_database})" if settings.personal_database else "")
           + f", from the {settings.source}")
-    print(f"   memory search  {_cloud_memory_search(settings)}")
+    search = _cloud_memory_search(settings)
+    print(f"   memory search  {search}")
     marks = b.mirror.marks()
+    # Only asked of a cloud that answered just now, and has the tables.
+    embedded_here: dict[tuple[str, str], bool] = {}
+    ask_cloud = not search.startswith(("unknown", "not known"))
     for src in b.mirror.sources():
         try:
             behind = src.store.count_after(src.table, marks.get(src.mark), int(time.time() * 1000))
         except Exception:
             behind = "?"
-        print(f"   {src.table:<14} {behind} rows not in {src.database} yet")
+        waits = (ask_cloud and isinstance(behind, int) and behind > 0
+                 and _embedded_here(b, src.database, src.table, embedded_here))
+        print(f"   {src.table:<14} {behind} rows not in {src.database} yet"
+              + (" (they wait for the local model: below)" if waits else ""))
+    if any(embedded_here.values()):
+        print(f"   local model    {_local_model_state()}")
     if not settings.personal_database:
         print("   personal memory stays on this machine, as do personal conversations and traces "
               "(no personal database)")
@@ -180,13 +189,40 @@ def _status(args) -> int:
     return 0
 
 
+def _embedded_here(b, database: str, table: str, seen: dict[tuple[str, str], bool]) -> bool:
+    """Whether this machine embeds the rows of cloud `database.table` before
+    they go up (tables.LOCAL_EMBEDDING_COLUMN), asked of the cloud once per
+    table; False when it cannot say."""
+    from . import tables
+
+    key = (database, table)
+    if key not in seen:
+        try:
+            seen[key] = tables.LOCAL_EMBEDDING_COLUMN in b.mirror.client.column_names(database, table)
+        except Exception:
+            seen[key] = False
+    return seen[key]
+
+
+def _local_model_state() -> str:
+    """What `status` says of the local model, where rows wait for it: a
+    `status` process never loads it, so whether it is downloaded is what can
+    be told."""
+    from . import embed
+
+    if embed.cached():
+        return ("downloaded; a running Hermes embeds the waiting rows and sends them, or `hermes infino sync` "
+                "does now")
+    return (f"not downloaded yet ({embed.MODEL}, about 90 MB): `hermes infino sync` downloads it and sends the "
+            "waiting rows; if it cannot, it says why")
+
+
 def _cloud_memory_search(settings) -> str:
     """How the cloud searches the team's `memory`, as `status` says it. The
     platform fills an embedding column only for an account it gives
-    embeddings to; for any other, `memory` is made without one
-    (tables.ensure_all) and recall there matches words, not meaning. Only
-    the cloud knows which, so this asks it; `status` still answers when the
-    cloud cannot."""
+    embeddings to; for any other, `memory` is made with one this machine
+    fills (tables.ensure_all). Only the cloud knows which, so this asks it;
+    `status` still answers when the cloud cannot."""
     from . import tables
 
     try:
@@ -202,8 +238,11 @@ def _cloud_memory_search(settings) -> str:
         return f"unknown (could not reach the platform: {e})"
     if tables.EMBEDDING_COLUMN in names:
         return "keyword and vector (the cloud embeds memories)"
-    return ("keyword only: the platform gave this account no embeddings when the table was made, so recall "
-            "matches a memory's words, not its meaning")
+    if tables.LOCAL_EMBEDDING_COLUMN in names:
+        return ("keyword and vector (this machine embeds memories: the platform gave this account no embeddings "
+                "when the table was made)")
+    return ("keyword only: the table was made without an embedding column, so recall matches a memory's words, "
+            "not its meaning")
 
 
 def _refused(b) -> str:
@@ -471,6 +510,22 @@ def _catch_up(settings: config.Settings) -> int:
         if len(b.mirror.waiting()) == len(b.mirror.databases()):
             raise  # nothing can go anywhere: the platform's answer says why
         # The others go on; each database that failed is reported at the end.
+    # Where the platform embeds nothing for the account, this machine embeds
+    # those tables' rows before they go up. A Hermes session loads the model
+    # in the background; this process would exit before that load ended, and
+    # the rows would wait every time, so it loads it here, first.
+    model_error: Optional[Exception] = None
+    if b.mirror.embedded_here:
+        from . import embed
+
+        if embed.ready() is None:
+            if not embed.cached():
+                print("Downloading the embedding model this machine embeds the cloud's rows with "
+                      f"({embed.MODEL}, about 90 MB, once)...", flush=True)
+            try:
+                embed.load_now()
+            except Exception as e:
+                model_error = e
 
     pushed_now: dict[str, int] = {}
 
@@ -515,10 +570,14 @@ def _catch_up(settings: config.Settings) -> int:
     refused = _refused(b)
     if refused:
         kept_here.append(refused)
+    if model_error is not None:
+        waiting = ", ".join(sorted({table for _, table in b.mirror.embedded_here}))
+        kept_here.append(f"the rows of {waiting}: this machine embeds them before they go up, and the embedding "
+                         f"model could not load ({model_error}); `hermes infino sync` tries again")
     if not kept_here:
         print(f"\nThe cloud has everything kept here ({total} rows pushed).")
         return 0
     print(f"\nThe cloud has everything kept here except what stays on this machine ({total} rows pushed):")
     for what in kept_here:
         print(f"   {what}")
-    return 1 if out_of_reach else 0
+    return 1 if out_of_reach or model_error is not None else 0

@@ -7,6 +7,7 @@ from __future__ import annotations
 import fcntl
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -254,9 +255,174 @@ def test_a_review_entry_two_groups_reviews_saved_shows_in_neither(home, tmp_path
         assert a_review_saves(session, "memory", GROUP_NOTE)["success"]
     turn(bots["g2"], 2)  # the second group's next turn compares the files
     assert [r["content"] for r in local_rows(tmp_path, tables.MEMORY)] == [GROUP_NOTE]
+    assert builtin.read_entries(tmp_path, "memory") == [GROUP_NOTE]  # recalled in no chat, so kept in the file
     for chat in (GROUP, OTHER_GROUP, DM):
         in_session(monkeypatch, chat)
         assert "Acme" not in bots["g2"].prefetch("Acme deal")
+
+
+@pytest.mark.parametrize("values, surface", [(GROUP, "telegram"), (OTHER_GROUP, "telegram"), ({}, "cli")])
+def test_a_groups_entry_leaves_memory_md_once_its_row_keeps_it(home, tmp_path, monkeypatch, values, surface):
+    # Hermes puts MEMORY.md in the prompt of every session, in every chat: a
+    # group's note left there reaches the other chats and the owner.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])  # the owner's, by hand
+    a_review_saves("g1", "memory", GROUP_NOTE)
+    in_session(monkeypatch, values)
+    _, provider = make_manager(tmp_path, platform=surface, session_id="next")
+    turn(provider)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
+    assert contents(local_rows(tmp_path, tables.MEMORY)) == sorted([GROUP_NOTE, "deploys are on Tuesdays"])
+    turn(provider, 2)  # the entry gone from the file does not take its row with it
+    assert [r["chat"] for r in local_rows(tmp_path, tables.MEMORY) if r["content"] == GROUP_NOTE] == [GROUP_CHAT]
+    in_session(monkeypatch, GROUP)
+    assert "Acme" in provider.prefetch("Acme deal")
+    for chat in (OTHER_GROUP, DM, {}):
+        in_session(monkeypatch, chat)
+        assert "Acme" not in provider.prefetch("Acme deal")
+
+
+def test_a_user_md_entry_a_group_member_saved_leaves_the_owners_file_and_stays_the_groups(home, tmp_path,
+                                                                                         monkeypatch):
+    # USER.md is what the agent knows of its owner: a member's "I am vegetarian"
+    # left there makes the owner vegetarian in every chat. The group keeps it.
+    hermes_dispatch(monkeypatch)
+    write_file(tmp_path, "user", ["prefers short answers"])  # the owner's
+    mgr, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    assert agent_tool_call("g1", "memory", {"action": "add", "target": "user", "content": "is vegetarian"},
+                           manager=mgr, platform="telegram")["success"]
+    turn(bot, 2)
+    assert builtin.read_entries(tmp_path, "user") == ["prefers short answers"]
+    assert all("vegetarian" not in r["content"] for r in personal_rows(tmp_path))
+    assert "vegetarian" in bot.prefetch("vegetarian")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert "vegetarian" not in at_the_terminal.prefetch("vegetarian")
+
+
+def test_a_member_fact_no_row_keeps_stays_in_user_md(home, tmp_path, monkeypatch):
+    # Hermes's background review saves it with no provider to tell: the file is its only copy.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "user", "is allergic to peanuts")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert builtin.read_entries(tmp_path, "user") == ["is allergic to peanuts"]
+
+
+def test_the_owners_user_md_entry_in_a_group_that_lets_them_write_it_stays(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    home.setenv("INFINO_PERSONAL_PROFILE", "on")
+    in_session(monkeypatch, GROUP, binding=SimpleNamespace(owner_writes=True))
+    mgr, bot = make_manager(tmp_path, platform="telegram", session_id="g1")
+    mgr.on_turn_start(1, "remember this about me")
+    assert agent_tool_call("g1", "memory", {"action": "add", "target": "user", "content": "works from Pune"},
+                           manager=mgr, platform="telegram")["success"]
+    turn(bot)
+    assert builtin.read_entries(tmp_path, "user") == ["works from Pune"]
+
+
+def test_entries_whose_writer_cannot_be_told_stay_in_the_files_and_the_owners_rows(home, tmp_path, monkeypatch):
+    # A damaged note of writers takes every entry the files hold as no one's (UNATTRIBUTED).
+    home.setenv("INFINO_AUTHOR", "dana")
+    write_file(tmp_path, "user", ["prefers short answers"])
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])
+    note = config.state_dir(tmp_path) / builtin.WRITERS
+    note.write_text("{not json")
+    turn(at_the_terminal, 2)
+    turn(at_the_terminal, 3)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
+    assert builtin.read_entries(tmp_path, "user") == ["prefers short answers"]
+    assert [r["content"] for r in personal_rows(tmp_path)] == ["About dana: prefers short answers"]
+
+
+def test_a_row_kept_for_no_ones_chat_leaves_with_its_line(home, tmp_path, monkeypatch):
+    write_file(tmp_path, "memory", ["deploys are on Tuesdays"])
+    note = config.state_dir(tmp_path) / builtin.WRITERS
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("{not json")
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert [r["chat"] for r in local_rows(tmp_path, tables.MEMORY)] == [chats.UNATTRIBUTED]
+    write_file(tmp_path, "memory", [])  # removed by hand
+    turn(at_the_terminal, 2)
+    assert local_rows(tmp_path, tables.MEMORY) == []
+
+
+def test_a_memory_md_entry_a_turn_outside_any_group_wrote_stays_in_the_file(home, tmp_path, monkeypatch):
+    # A direct message on a shared gateway saves team knowledge, kept for no chat.
+    hermes_dispatch(monkeypatch)
+    a_group_turn(tmp_path, monkeypatch, DM, "d1")
+    a_review_saves("d1", "memory", "deploys are on Tuesdays")
+    in_session(monkeypatch, {})
+    _, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    turn(at_the_terminal)
+    assert builtin.read_entries(tmp_path, "memory") == ["deploys are on Tuesdays"]
+
+
+def test_a_groups_entry_out_of_the_file_is_still_forgotten_from_that_group(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    mgr, provider = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "memory", GROUP_NOTE)
+    turn(provider, 2)
+    assert builtin.read_entries(tmp_path, "memory") == []
+    assert json.loads(mgr.handle_tool_call("infino_forget", {"content": GROUP_NOTE}))["matched"] == 1
+    assert local_rows(tmp_path, tables.MEMORY) == []
+
+
+def test_the_owners_entry_with_a_groups_earlier_text_stays(home, tmp_path, monkeypatch):
+    # The group's note of writers goes with its entry: a later entry of the
+    # same text, the owner's own, is theirs, kept in the file and recalled anywhere.
+    hermes_dispatch(monkeypatch)
+    _, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "memory", GROUP_NOTE)
+    turn(bot, 2)
+    assert builtin.read_entries(tmp_path, "memory") == []
+    in_session(monkeypatch, {})
+    cli, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    cli.on_turn_start(1, "remember this")
+    assert agent_tool_call("cli", "memory", {"action": "add", "target": "memory", "content": GROUP_NOTE},
+                           manager=cli)["success"]
+    turn(at_the_terminal)
+    turn(at_the_terminal, 2)
+    assert builtin.read_entries(tmp_path, "memory") == [GROUP_NOTE]
+    assert "Acme" in at_the_terminal.prefetch("Acme deal")
+
+
+def test_the_owners_user_md_fact_with_a_members_earlier_text_stays(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    home.setenv("INFINO_AUTHOR", "dana")
+    mgr, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    assert agent_tool_call("g1", "memory", {"action": "add", "target": "user", "content": "is vegetarian"},
+                           manager=mgr, platform="telegram")["success"]
+    turn(bot, 2)
+    assert builtin.read_entries(tmp_path, "user") in (None, [])
+    in_session(monkeypatch, {})
+    cli, at_the_terminal = make_manager(tmp_path, session_id="cli")
+    cli.on_turn_start(1, "remember this about me")
+    assert agent_tool_call("cli", "memory", {"action": "add", "target": "user", "content": "is vegetarian"},
+                           manager=cli)["success"]
+    turn(at_the_terminal)
+    turn(at_the_terminal, 2)
+    assert builtin.read_entries(tmp_path, "user") == ["is vegetarian"]
+
+
+def test_a_row_kept_for_several_chats_leaves_with_its_line(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    bots = {session: a_group_turn(tmp_path, monkeypatch, chat, session)[1]
+            for session, chat in (("g1", GROUP), ("g2", OTHER_GROUP))}
+    for session in bots:
+        assert a_review_saves(session, "memory", GROUP_NOTE)["success"]
+    turn(bots["g2"], 2)
+    assert [r["content"] for r in local_rows(tmp_path, tables.MEMORY)] == [GROUP_NOTE]
+    write_file(tmp_path, "memory", [])  # removed by hand
+    turn(bots["g2"], 3)
+    assert local_rows(tmp_path, tables.MEMORY) == []
 
 
 def test_a_note_kept_for_several_chats_can_be_forgotten_from_any_of_them(home, tmp_path, monkeypatch):
@@ -443,3 +609,65 @@ def test_a_personal_profiles_dm_user_entry_is_its_owners(env, platform, tmp_path
     assert wait_for(lambda: len(platform.rows(PERSONAL_DB, tables.MEMORY)) == 1)
     [row] = platform.rows(PERSONAL_DB, tables.MEMORY)
     assert (row["content"], row["author"]) == ("About dana: works from Lisbon", "dana")
+
+
+def test_a_note_made_since_the_comparison_read_it_keeps_its_entry_in_the_file(tmp_path):
+    # Another session's turn saves the same entry while the comparison runs:
+    # its write is in flight, and the comparison has not seen it.
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    seen = builtin.writer_notes(state, tmp_path)  # the comparison's read
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], OTHER_CHAT)  # the other turn's pre_tool_call
+    assert builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, seen) == {}
+    assert sorted(builtin.writers(state, tmp_path)["memory"][GROUP_NOTE]) == sorted([GROUP_CHAT, OTHER_CHAT])
+
+
+def test_a_note_made_while_its_entry_is_taken_out_is_kept(tmp_path):
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    seen = builtin.writer_notes(state, tmp_path)
+    assert builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, seen) == {"memory": [GROUP_NOTE]}
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], OTHER_CHAT)  # in flight, not in the file yet
+    write_file(tmp_path, "memory", [])  # taken out
+    builtin.drop_writers(state, tmp_path)
+    assert sorted(builtin.writers(state, tmp_path)["memory"][GROUP_NOTE]) == sorted([GROUP_CHAT, OTHER_CHAT])
+
+
+def test_a_note_whose_entry_a_held_write_carries_is_kept_until_the_write_is_settled(home, tmp_path):
+    # Hermes holds the write for approval (`/memory pending`): approved, it
+    # writes the entry again, as the group's. The write is held by Hermes
+    # itself (HERMES_HOME is tmp_path), so a move of its records is caught.
+    from tools import write_approval
+    state = config.state_dir(tmp_path)
+    builtin.note_writers(state, tmp_path, "memory", [GROUP_NOTE], GROUP_CHAT)
+    write_file(tmp_path, "memory", [GROUP_NOTE])
+    builtin.mark_taken_out(state, tmp_path, {"memory": [GROUP_NOTE]}, builtin.writer_notes(state, tmp_path))
+    write_file(tmp_path, "memory", [])
+    held = write_approval.stage_write(write_approval.MEMORY, {"action": "batch", "target": "memory", "operations": [
+        {"action": "add", "content": GROUP_NOTE}]}, summary="", origin="background_review")
+    builtin.drop_writers(state, tmp_path)
+    assert builtin.writers(state, tmp_path)["memory"][GROUP_NOTE] == [GROUP_CHAT]
+    assert write_approval.discard_pending(write_approval.MEMORY, held["id"])  # rejected
+    assert GROUP_NOTE not in builtin.writers(state, tmp_path).get("memory", {})
+
+
+def test_a_note_whose_drop_failed_is_dropped_by_the_next_comparison(home, tmp_path, monkeypatch):
+    hermes_dispatch(monkeypatch)
+    _, bot = a_group_turn(tmp_path, monkeypatch, GROUP, "g1")
+    a_review_saves("g1", "memory", GROUP_NOTE)
+
+    drop, failed = builtin.drop_writers, []
+
+    def held_too_long_once(*args):
+        if not failed:
+            failed.append(True)
+            raise TimeoutError("builtin_writers.lock held")
+        drop(*args)
+
+    monkeypatch.setattr(builtin, "drop_writers", held_too_long_once)
+    turn(bot, 2)
+    assert failed and builtin.read_entries(tmp_path, "memory") == []
+    turn(bot, 3)
+    assert GROUP_NOTE not in builtin.writers(config.state_dir(tmp_path), tmp_path).get("memory", {})

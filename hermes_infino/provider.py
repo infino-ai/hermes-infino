@@ -739,13 +739,13 @@ class InfinoMemoryProvider(MemoryProvider):
             return chats.NO_CHAT
         return chats.Chat(key=CHATS_JOIN.join(keys), group=True, owner_writes=False)
 
-    def _written_in(self, home: Path) -> Optional[dict[str, dict[str, list[str]]]]:
-        """The noted writers of the memory files' entries (builtin.writers);
-        None when the note cannot be read, which says nothing of who wrote
-        any entry."""
+    def _written_in(self, home: Path) -> Optional[dict[str, dict[str, dict]]]:
+        """The note of writers of the memory files' entries, as kept
+        (builtin.writer_notes); None when it cannot be read, which says
+        nothing of who wrote any entry."""
         assert self._settings is not None
         try:
-            return builtin.writers(config.state_dir(self._settings.home), home)
+            return builtin.writer_notes(config.state_dir(self._settings.home), home)
         except OSError as e:
             logger.warning("infino: could not read who wrote the memory files' entries (the entries found now are "
                            "added next time): %s", e)
@@ -985,7 +985,8 @@ class InfinoMemoryProvider(MemoryProvider):
         home = self._home or config.home()
         owners_turn = not chat.group and not by_agent and self._platform not in chats.MULTI_PARTY_PLATFORMS
         with builtin.lock(config.state_dir(self._settings.home)):
-            written = self._written_in(home)
+            notes = self._written_in(home)
+            written = None if notes is None else builtin.chats_of(notes)
             try:
                 in_flight: Optional[dict[str, list[str]]] = builtin.replacing(config.state_dir(self._settings.home))
             except Exception as e:  # unreadable now: no stale row is deleted this time
@@ -1031,6 +1032,69 @@ class InfinoMemoryProvider(MemoryProvider):
                     # replaced it: an approved removal, a hand edit, a forget.
                     # Deleted, as a person removing it means.
                     self._backend.forget_rows(stale)
+            if notes is not None:
+                self._take_out_of_files(home, notes)
+
+    def _take_out_of_files(self, home: Path, notes: dict[str, dict[str, dict]]) -> None:
+        """Take out of Hermes's built-in memory files the entries a group
+        chat's turn wrote, once a row keeps each for that chat: a MEMORY.md
+        entry (_kept_for), and a USER.md entry about whoever said it there
+        (`on_memory_write`). Hermes puts both files in the prompt of every
+        session of the profile, in every chat, so an entry left there reaches
+        the chats and the person it is not for; the row is what that chat
+        recalls it from, and the entry's note of writers is dropped once it has
+        left the file (builtin.mark_taken_out, builtin.drop_writers), so a later
+        entry of the same text (the owner's own) is not taken for that chat's.
+        An entry whose note changed since `notes` was read (a write in flight
+        in another session) stays in the file for the next comparison.
+        Nothing else leaves a file: an entry no turn noted (a hand edit, the
+        owner's own session), one whose writer cannot be told
+        (chats.UNATTRIBUTED: a note of writers damaged or begun again), one a
+        turn outside any group chat wrote (the team's), one several group
+        chats wrote (kept for them together, which no chat recalls), and one no row
+        keeps for its chat (a member's fact Hermes's background review saved,
+        or the owner's own in a group that lets them write it), whose only
+        copy the file is. `notes` is builtin.writer_notes; call it holding
+        builtin.lock."""
+        assert self._backend is not None and self._settings is not None
+        state_dir = config.state_dir(self._settings.home)
+        written = builtin.chats_of(notes)
+        wanted: dict[str, list[str]] = {}
+        for target in builtin.FILES:
+            noted = written.get(target) or {}
+            for entry in builtin.read_entries(home, target) or ():
+                chat_keys = frozenset(noted.get(entry) or ()) - {""}
+                if len(chat_keys) != 1 or chats.UNATTRIBUTED in chat_keys:
+                    continue  # no group chat's, no one's, or several chats' (recalled in none of them)
+                kept = (self._backend.has_memory(self._mirrored_row(target, _clip(scrub(entry)), self._kept_for(chat_keys)))
+                        if target == "memory" else self._backend.keeps_user_entry(_clip(scrub(entry)), chat_keys))
+                if kept:
+                    wanted.setdefault(target, []).append(entry)
+        if not wanted:
+            return
+        try:
+            wanted = builtin.mark_taken_out(state_dir, home, wanted, notes)
+        except Exception as e:  # the next comparison tries again
+            logger.warning("infino: could not mark the entries to take out of the built-in memory files: %s", e)
+            return
+        if not wanted:
+            return
+        try:
+            removed = builtin.remove_from_files(wanted)
+        except Exception as e:  # the next comparison tries again
+            logger.warning("infino: could not take other chats' entries out of the built-in memory files: %s", e)
+            return
+        if removed:
+            logger.info("infino: took %d entries that are not the owner's out of the built-in memory files", removed)
+        # An owner's write of the same text that lands between the take-out and
+        # this drop is noted by nothing (the owner's turns are not), so the
+        # drop finds the entry held and keeps the group's marked note: the
+        # next comparison takes the owner's entry out as the group's. The
+        # window is two local file operations wide.
+        try:
+            builtin.drop_writers(state_dir, home)
+        except Exception as e:  # marked: the next read of the notes drops it (builtin.writer_notes)
+            logger.warning("infino: could not drop the notes of the entries taken out of the memory files: %s", e)
 
     def sync_turn(
         self,

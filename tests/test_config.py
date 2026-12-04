@@ -19,7 +19,7 @@ from hermes_cli import memory_setup
 from tools.mcp_tool_config import _load_mcp_config
 from tools.mcp_tool_transport import _stdio_launch
 
-from hermes_infino import config
+from hermes_infino import client, config
 from hermes_infino.backend import Backend
 from hermes_infino.client import DEFAULT_URL
 
@@ -348,8 +348,10 @@ def test_hermes_and_pip_install_the_same_dependencies():
     assert sorted(hermes) == sorted(pip)
 
 
-def test_the_two_manifests_carry_one_version():
-    assert yaml.safe_load(PLUGIN_YAML.read_text())["version"] == tomllib.loads(PYPROJECT.read_text())["project"]["version"]
+def test_the_two_manifests_and_the_client_carry_one_version():
+    version = tomllib.loads(PYPROJECT.read_text())["project"]["version"]
+    assert yaml.safe_load(PLUGIN_YAML.read_text())["version"] == version
+    assert client.VERSION == version, "the version every request names itself by"
 
 
 def test_the_default_url_is_declared_where_people_read_it():

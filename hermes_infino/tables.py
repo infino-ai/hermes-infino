@@ -3,7 +3,8 @@ everything the team's agents remember, say, do and share.
 
 - `memory`: what the team (or a person) should know. Its embedding column is
   filled by the platform on append from `content`, so recall runs hybrid
-  (keyword + vector) search with the query embedded server-side.
+  (keyword + vector) search with the query embedded server-side (or by this
+  machine, where the platform embeds nothing: below).
 - `conversations`: every message of every session, with the tool calls an
   assistant message made and each tool's result in their own columns, so
   the facts read from `content` come from what people and agents said, not
@@ -37,12 +38,23 @@ once signed in. They differ in one column: locally, `memory.embedding` is a
 384-dimension vector this machine computes (`embed.py`); in the cloud it is
 the platform's embedding column, which the platform fills from `content`.
 
+An account the platform embeds nothing for (a trial account, or a deployment
+with no embedding server) gets each cloud table with `local_embedding`
+instead: a plain 384-dimension vector column, cosine-indexed, which this
+machine fills from the same columns with its own model before a row goes up,
+and which recall searches with a query vector embedded here. It has a name of
+its own because a schema read shows the two alike (a vector), and every
+client must know which kind a table has: whether to send the platform the
+question's text or a vector. One table holds one model's vectors, so every
+machine writing to it embeds with the same model (`embed.MODEL`).
+
 A person's own database, on this machine and in the cloud, has `PERSONAL`
 of them: their memory, and the conversations and traces kept personal.
 """
 
 import logging
 
+from . import embed
 from .client import InfinoClient, InfinoError
 
 logger = logging.getLogger(__name__)
@@ -57,6 +69,8 @@ ALL = (MEMORY, CONVERSATIONS, TRACES, SKILLS, HISTORY)
 
 # The column the platform embeds, and the column it embeds from.
 EMBEDDING_COLUMN = "embedding"
+# The column this machine embeds instead, where the platform embeds nothing.
+LOCAL_EMBEDDING_COLUMN = "local_embedding"
 MEMORY_TEXT_COLUMN = "content"
 ROW_ID = "row_id"
 STORED = "stored_ms"
@@ -184,19 +198,38 @@ SKILLS_INDEXES = {"fts": ["description", "content"]}
 # made keyword-only. A table keeps the kind it was made with.
 TRANSCRIPTS = (CONVERSATIONS, TRACES)
 
-# `memory` without the embedding column, where the platform cannot fill one:
-# a deployment with no embedding server (create_table answers 400), or an
-# account it gives none (403). Recall is then keyword-only, and so are
-# `conversations` and `traces` there (`keyword_only`).
-MEMORY_SCHEMA_KEYWORD_ONLY = [f for f in MEMORY_SCHEMA if f["name"] != EMBEDDING_COLUMN]
-
 
 def keyword_only(schema: list[dict]) -> list[dict]:
     """`schema` without its embedding column."""
     return [f for f in schema if f["type"] != "embedding"]
+
+
+def embedding_source(schema: list[dict]) -> list[str]:
+    """The columns `schema`'s embedding column is embedded from ([] for none)."""
+    return next((list(f["source"]) for f in schema if f["type"] == "embedding"), [])
+
+
+def embedding_text(table: str, row: dict) -> str:
+    """The text a row of `table` is embedded from: its embedding source
+    columns' values, those it has, a line apart."""
+    return "\n".join(str(row[c]) for c in embedding_source(TEAM_TABLES[table][0]) if row.get(c))
+
+
+def locally_embedded(schema: list[dict], indexes: dict) -> tuple[list[dict], dict]:
+    """`schema` and `indexes` with the platform's embedding column replaced by
+    LOCAL_EMBEDDING_COLUMN, which this machine fills: a vector the width of
+    the local model's, never null (the engine allows no null vector), indexed
+    by cosine as the platform indexes its own."""
+    out = [f for f in schema if f["type"] != "embedding"]
+    out.append({"name": LOCAL_EMBEDDING_COLUMN, "type": "vector", "dim": embed.DIM, "nullable": False})
+    vector = [*indexes.get("vector", []), {"column": LOCAL_EMBEDDING_COLUMN, "dim": embed.DIM, "metric": "cosine"}]
+    return out, {**indexes, "vector": vector}
+
+
 # The statuses create_table refuses an embedding column with, its message
 # saying "embedding": no embedding server on the deployment, or a worker
-# built without embedding columns (400); none for this account (403).
+# built without embedding columns (400); none for this account (403). The
+# table is then made with LOCAL_EMBEDDING_COLUMN.
 NO_EMBEDDING_STATUSES = (400, 403)
 
 TEAM_TABLES = {
@@ -235,6 +268,20 @@ def _missing(table: str, schema: list[dict], have: set[str]) -> list[dict]:
     return [f for f in schema if f["type"] != "embedding" and f["name"] not in have and f["name"] not in by_append]
 
 
+def _make(client: InfinoClient, database: str, table: str, schema: list[dict], indexes: dict) -> None:
+    """Create `table` unless it exists; with LOCAL_EMBEDDING_COLUMN in place
+    of its embedding column where the platform embeds nothing."""
+    try:
+        client.ensure_table(database, table, schema, indexes)
+    except InfinoError as e:
+        embedded = any(f["type"] == "embedding" for f in schema)
+        if not embedded or e.status not in NO_EMBEDDING_STATUSES or "embedding" not in e.message:
+            raise
+        logger.info("infino: the platform embeds nothing for %s (%s), so %s is made with %s, which this machine "
+                    "fills", database, e, table, LOCAL_EMBEDDING_COLUMN)
+        client.ensure_table(database, table, *locally_embedded(schema, indexes))
+
+
 def sql_string(value: str) -> str:
     """A SQL string literal."""
     return "'" + value.replace("'", "''") + "'"
@@ -258,10 +305,11 @@ class OutdatedTable(Exception):
 
 
 def ensure_all(client: InfinoClient, database: str, personal: bool = False,
-               embed_transcripts: bool = False) -> None:
-    """Create the database and its tables unless they exist. Where the
-    platform cannot fill an embedding column (no embedding server on the
-    deployment, or none for the account), `memory` is created keyword-only.
+               embed_transcripts: bool = False) -> set[str]:
+    """Create the database and its tables unless they exist; the tables this
+    machine embeds for (LOCAL_EMBEDDING_COLUMN). Where the platform cannot
+    fill an embedding column (no embedding server on the deployment, or none
+    for the account), each table is made with that column instead.
 
     A table that exists must have every column this version writes: a row
     pushed into a `memory` without its `chat` would read as the whole team's
@@ -275,21 +323,17 @@ def ensure_all(client: InfinoClient, database: str, personal: bool = False,
     TRANSCRIPTS are made keyword-only unless `embed_transcripts`
     (INFINO_EMBED_TRANSCRIPTS); one already made keeps its kind."""
     client.ensure_database(database)
+    local: set[str] = set()
     for table, (schema, indexes) in (PERSONAL_TABLES if personal else TEAM_TABLES).items():
         if table in OPTIONAL:
             continue  # made on its own (ensure_optional): it never holds up these
         if table in TRANSCRIPTS and not embed_transcripts:
             schema = keyword_only(schema)
-        try:
-            client.ensure_table(database, table, schema, indexes)
-        except InfinoError as e:
-            embedded = any(f["type"] == "embedding" for f in schema)
-            if not embedded or e.status not in NO_EMBEDDING_STATUSES or "embedding" not in e.message:
-                raise
-            logger.warning("infino: %s.%s is made without its embedding column, so it is searched by keyword "
-                           "only: %s", database, table, e)
-            client.ensure_table(database, table, keyword_only(schema), indexes)
-        missing = _missing(table, schema, set(client.column_names(database, table)))
+        _make(client, database, table, schema, indexes)
+        have = set(client.column_names(database, table))
+        if LOCAL_EMBEDDING_COLUMN in have:
+            local.add(table)
+        missing = _missing(table, schema, have)
         if not missing:
             continue
         try:
@@ -300,24 +344,19 @@ def ensure_all(client: InfinoClient, database: str, personal: bool = False,
             raise OutdatedTable(f"{database}.{table} has no {names}, and adding it was refused ({e}). Add it as a "
                                 f"nullable column with a key that may manage {database}; until then nothing is "
                                 f"pushed to {database}, and every row stays on this machine") from None
+    return local
 
 
-def ensure_optional(client: InfinoClient, database: str, table: str) -> None:
+def ensure_optional(client: InfinoClient, database: str, table: str) -> bool:
     """Create one of OPTIONAL in `database` unless it exists, with every
-    column this version writes. Raises when it cannot be made: the caller
+    column this version writes; whether this machine embeds for it
+    (LOCAL_EMBEDDING_COLUMN). Raises when it cannot be made: the caller
     keeps that table's rows on this machine, and the database's other tables
     are not held up. One of CLOUD_ONLY likewise."""
     schema, indexes = TEAM_TABLES[table] if table in TEAM_TABLES else CLOUD_ONLY[table]
-    try:
-        client.ensure_table(database, table, schema, indexes)
-    except InfinoError as e:
-        embedded = any(f["type"] == "embedding" for f in schema)
-        if not embedded or e.status not in NO_EMBEDDING_STATUSES or "embedding" not in e.message:
-            raise
-        logger.warning("infino: %s.%s is made without its embedding column, so it is searched by keyword "
-                       "only: %s", database, table, e)
-        client.ensure_table(database, table, keyword_only(schema), indexes)
-    missing = _missing(table, schema, set(client.column_names(database, table)))
+    _make(client, database, table, schema, indexes)
+    have = set(client.column_names(database, table))
+    missing = _missing(table, schema, have)
     if missing:
         try:
             client.add_columns(database, table, [{"name": f["name"], "type": f["type"], "nullable": True}
@@ -327,3 +366,4 @@ def ensure_optional(client: InfinoClient, database: str, table: str) -> None:
                 raise
             raise OutdatedTable(f"{database}.{table} has no {', '.join(f['name'] for f in missing)}, and this key "
                                 f"may not add it: {e}") from e
+    return LOCAL_EMBEDDING_COLUMN in have

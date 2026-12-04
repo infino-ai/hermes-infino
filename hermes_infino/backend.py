@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import config, embed, privacy, recall, tables
-from .builtin import ENTRY_DELIMITER
-from .chats import CHATS_JOIN
+from .builtin import ENTRY_DELIMITER, entry_of
+from .chats import CHATS_JOIN, UNATTRIBUTED
 from .client import InfinoClient
 from .local import PERSONAL_DB_DIR, LocalStore
 from .mirror import PERSONAL_MEMORY, PERSONAL_SOURCE_PREFIX, SETTLE_MS, Mirror, sync_lock
@@ -59,6 +59,12 @@ SETTLE_MARGIN_S = 0.1
 # The most a process's exit waits for the exit flush (flush_at_exit): the
 # settle window, then a sync, as a session's end waits.
 EXIT_FLUSH_WAIT_S = SETTLE_MS / 1000 + SETTLE_MARGIN_S + FLUSH_TIMEOUT_S
+# Of that bound, the most a session's end waits for the local model to finish
+# loading, where this machine embeds a cloud table's rows before they go up:
+# a session shorter than the load (a `hermes chat -q`) would otherwise leave
+# them every time. Loading from the downloaded file takes far less; a first
+# download may not finish in it, and its rows go with a later sync.
+MODEL_WAIT_AT_END_S = FLUSH_TIMEOUT_S / 2
 # Seconds after a failed background sync that the next one runs, with no
 # write needed to start it; each failure in a row doubles the wait, up to
 # SYNC_RETRY_MAX_S, and a sync that succeeds starts it over.
@@ -95,6 +101,9 @@ class Backend:
         self.local = LocalStore.under(state)
         self.personal = LocalStore.under(state, PERSONAL_DB_DIR)
         self.mirror = Mirror(settings, self.local, self.personal) if settings.signed_in else None
+        if self.mirror is not None:
+            # Rows waiting for the local model go once it is loaded.
+            self.mirror.when_model_ready = lambda: self.schedule_sync(delay_s=0)
         self._timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
         self._last_write = 0.0
@@ -130,8 +139,10 @@ class Backend:
 
     def catch_up(self) -> None:
         """What may take a while, after the local tables exist: signed in, the
-        cloud tables and a sync; in local mode, the model's load (in the
-        background) and then the memories saved without a vector. The sync
+        cloud tables and a sync, and where the platform embeds nothing for the
+        account, the model's load (in the background) and another sync once
+        it is ready, since those tables' rows wait for it; in local mode, the
+        model's load and then the memories saved without a vector. The sync
         starts even when a cloud database could not be made right: the other
         database's rows go, and a failed sync is tried again by itself."""
         if self.mirror is not None:
@@ -141,6 +152,8 @@ class Backend:
                 self.mirror.ensure_cloud_tables()
             finally:
                 self.schedule_sync(delay_s=0)
+                if self.mirror.embedded_here:
+                    embed.load_in_background(self.mirror.when_model_ready)
             return
         embed.load_in_background(self._backfill_vectors)
 
@@ -446,11 +459,29 @@ class Backend:
 
     def builtin_rows(self, target: str) -> list[tuple[bool, dict]]:
         """This machine's `memory` rows kept from one of Hermes's built-in
-        memory files, each with whether it is in the person's own database."""
+        memory files, each with whether it is in the person's own database.
+        A row kept for a group chat is not one of them: its entry is taken out
+        of the file once the row keeps it (Provider._take_out_of_files), so
+        the file no longer says whether it stands. A row kept for a writer
+        no one can tell (chats.UNATTRIBUTED) or for several chats together
+        (CHATS_JOIN) is: its entry stays in the file, and leaves the table
+        when it leaves the file."""
+        unattributed = tables.sql_string(f"%{UNATTRIBUTED}%")
+        several = tables.sql_string(f"%{CHATS_JOIN}%")
         sql = (f"SELECT {tables.ROW_ID}, content FROM {tables.MEMORY} "
-               f"WHERE origin = {tables.sql_string('builtin:' + target)}")
+               f"WHERE origin = {tables.sql_string('builtin:' + target)} "
+               f"AND ({tables.chat_predicate(('',))} OR {tables.CHAT} LIKE {unattributed} "
+               f"OR {tables.CHAT} LIKE {several})")
         return ([(False, r) for r in self.local.query_sql(sql)]
                 + [(True, r) for r in self.personal.query_sql(sql)])
+
+    def keeps_user_entry(self, entry: str, chat_keys: frozenset[str]) -> bool:
+        """Whether this machine keeps a USER.md entry as a row for one of the
+        group chats `chat_keys` (its text, with or without the "About <name>: "
+        prefix it is kept under)."""
+        sql = (f"SELECT content FROM {tables.MEMORY} WHERE origin = {tables.sql_string('builtin:user')} "
+               f"AND {tables.chat_predicate(tuple(sorted(chat_keys)))}")
+        return any(entry_of(str(r.get("content") or ""), {entry}) for r in self.local.query_sql(sql))
 
     def has_memory(self, row: dict) -> bool:
         """Whether this machine already keeps a memory row like `row` (its text,
@@ -632,6 +663,8 @@ class Backend:
         self._sync_at_end()
 
     def _sync_at_end(self) -> None:
+        if self.mirror.embedded_here and embed.ready() is None and self.mirror.unpushed():
+            embed.wait_ready(MODEL_WAIT_AT_END_S)
         try:
             self.mirror.sync(wait=True)
         except Exception as e:
@@ -816,8 +849,9 @@ MAX_HISTORY_CHAIN = 100
 REPLACED_JOIN = ENTRY_DELIMITER
 
 # Columns a superseded copy does not carry over from the row it copies: its
-# own id and commit stamp are its own, and a search's score is not a column.
-_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, "score")
+# own id and commit stamp are its own, a search's score is not a column, and
+# an embedding is made again from the copy where it goes.
+_NOT_COPIED = (tables.ROW_ID, tables.STORED, tables.EMBEDDING_COLUMN, tables.LOCAL_EMBEDDING_COLUMN, "score")
 
 
 def _superseded_copy(row: dict, superseded_ms: int, superseded_by: str) -> dict:
