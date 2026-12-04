@@ -230,9 +230,11 @@ def ensure_engine() -> None:
     Hermes reads the setting when a session starts. Nothing is printed: the
     plugin loads inside the agent's own runs, whose output is read."""
     try:
-        from hermes_cli.config import cfg_get, load_config_readonly, set_config_value
+        from hermes_cli.config import cfg_get, read_raw_config, set_config_value
 
-        if cfg_get(load_config_readonly(), "context", "engine"):
+        # config.yaml as written: the loaded config fills in Hermes's default
+        # ("compressor"), which is not a choice the profile made.
+        if cfg_get(read_raw_config(), "context", "engine"):
             return
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             set_config_value("context.engine", ENGINE_NAME)
