@@ -127,6 +127,22 @@ def test_what_infino_finds_for_the_step_goes_at_the_end():
     assert out[:-1] == context.select(messages, SESSION)[:-1]  # everything before it as without a search
 
 
+def test_a_found_result_is_left_out_only_when_the_request_carries_it_whole():
+    """Two file reads that open with the same header are two results: the
+    older one, replaced, is found and carried; the newest, whole, is not
+    repeated, nor is one chunk of it."""
+    header = "// Copyright 2026 Infino Authors. Licensed under the Apache License, Version 2.0.\n" * 4
+    messages = request(results=30)
+    messages[-1]["content"] = header + "export function recordApplied() {}\n" + "x" * RESULT_CHARS
+    older = header + "export function markUnapplied() {}\n"
+    newest = messages[-1]["content"]
+    out = context.select(messages, SESSION, lambda query, session: [
+        found_row(4, older), found_row(59, newest), found_row(59, newest[len(header):len(header) + 3_000])])
+    last = out[-1]["content"]
+    assert "export function markUnapplied() {}" in last
+    assert last.count("--- read_file") == 1
+
+
 def test_a_failed_search_leaves_the_replaced_lines_alone():
     def search(query, session):
         raise TimeoutError("no answer")

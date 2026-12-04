@@ -204,8 +204,10 @@ def select(messages: list[dict[str, Any]], session: str = "",
         except Exception as e:  # a failed search costs the request its found rows, nothing more
             logger.info("infino: the context search failed (%s); sending the request without it", e)
             rows = []
-        # A result the request still carries whole is not repeated.
-        rows = [r for r in rows if not any(str(r.get("tool_result") or "")[:200] in w for w in whole)][:FOUND_ROWS]
+        # A result the request still carries whole is not repeated: the row's
+        # whole text (the result, or one chunk of it) is in it. Not its start
+        # alone: two file reads that open with the same header are two results.
+        rows = [r for r in rows if not any(str(r.get("tool_result") or "") in w for w in whole)][:FOUND_ROWS]
         if rows:
             out[-1] = _with_text(out[-1], found_block(rows))
     return out
