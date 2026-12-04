@@ -1,4 +1,4 @@
-"""The Infino client as Hermes's MCP server, reading what this profile reads.
+"""The Infino MCP server as Hermes's tools, reading what this profile reads.
 
 Hermes starts one command for `mcp_servers.infino`:
 
@@ -7,9 +7,10 @@ Hermes starts one command for `mcp_servers.infino`:
         command: hermes
         args: [infino, mcp]
         env:
-          INFINO_CLIENT: <path to the client's dist/cli.js>
+          INFINO_TOOLS: <path to the server's dist/index.js>
 
-The client is SuperGrep, published on npm as @infino-ai/code-context.
+The server is the Infino MCP server, published on npm as @infino-ai/mcp-server.
+It takes every setting from its environment and none on its command line.
 
 `hermes infino mcp` (cli.py) runs `launch` inside Hermes's own environment,
 where the plugin's dependencies are installed; a standard Hermes install keeps
@@ -17,10 +18,10 @@ that environment at a path that changes with its dependencies, so no fixed
 Python path could name it. This file also runs as a script, under a Python
 that has the dependencies (a development checkout's venv).
 
-At each start it reads the profile's sign-in and runs the client over the
+At each start it reads the profile's sign-in and runs the server over the
 local database (no account) or the team's cloud database (signed in), so
 signing in moves the agent's tools to the cloud at the next start with no
-config to edit. The key reaches the client in its environment
+config to edit. The key reaches the server in its environment
 (INFINO_API_KEY), never on its command line, where any process could read it.
 Hermes hands an MCP server only an allowlist of its environment plus the
 entry's `env`, so a deployment that signs in through config names the team
@@ -29,9 +30,13 @@ database and the key in that block, as INFINO_FLEET_TEAM_DATABASE and
 profile's `.env` never sets, so they reach this launcher as the block has them
 on every deployment, Remote Config included, and the plugin reads them too.
 
-Before the client starts, the local tables are created: the client opens the
-local database's tables once, at its start, and a first session's plugin may
-not have made them yet.
+Before the server starts, the local tables are created: the server writes its
+tools' descriptions from the fixed table's columns once, at its start, and a
+first session's plugin may not have made the tables yet.
+
+The server reads the local database with its own copy of the Infino engine,
+a later release than the one this plugin writes with (plugin.yaml). It only
+reads: the plugin is the one writer.
 
 Run as a script by Hermes, so the plugin's modules are imported under a name
 of their own (`hermes_infino_launch`): the folder is named `infino`, and the
@@ -46,15 +51,25 @@ import shutil
 import sys
 from pathlib import Path
 
-# The client's settings for each mode: the doors over the tables the plugin
-# keeps, conversations the table a call reads when it names none; never the
-# client's own code index. Signed in, the client reaches the team database
-# only (CX_ACCOUNT_DATA), not every database the key may see, and offers no
-# tool that writes (CX_READ_ONLY): the plugin writes, the tools read.
+# The server's settings for each mode: its tools over the tables the plugin
+# keeps, conversations the table a call reads when it names none
+# (INFINO_MCP_TABLE), and what was said (`content`) the column a search or
+# count of it reads when it names none (INFINO_MCP_TEXT_COLUMN): left to
+# itself the server picks that column, and not the same one on every
+# connection. In both modes it offers no tool that writes
+# (INFINO_MCP_READ_ONLY): the plugin writes, the tools read. Signed in, it
+# reaches the team database only (INFINO_MCP_SCOPE), not every database the
+# key may see, so never the personal one. Not signed in, it is pointed at the
+# team tables' folder, and the personal folder beside it is not in its reach.
 PRIMARY_TABLE = "conversations"
-LOCAL_ENV = {"CX_TABLE": PRIMARY_TABLE}
-CLOUD_ENV = {"CX_TABLE": PRIMARY_TABLE, "CX_REMOTE_SEARCH": "1", "CX_AUTO_INDEX": "0",
-             "CX_ACCOUNT_DATA": "database", "CX_READ_ONLY": "1"}
+PRIMARY_COLUMN = "content"
+LOCAL_ENV = {"INFINO_MCP_TABLE": PRIMARY_TABLE, "INFINO_MCP_TEXT_COLUMN": PRIMARY_COLUMN,
+             "INFINO_MCP_READ_ONLY": "1"}
+CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
+# The setting naming the server's `dist/index.js`, and the one that named the
+# tools' server before it (now the chunker alone, chunks.py).
+SERVER_ENV = "INFINO_TOOLS"
+OLD_SERVER_ENV = "INFINO_CLIENT"
 PACKAGE = "hermes_infino_launch"
 
 
@@ -70,18 +85,17 @@ def _load_plugin():
     return importlib.import_module(f"{PACKAGE}.config"), importlib.import_module(f"{PACKAGE}.local")
 
 
-def client_command(settings, client_js: str, node: str, empty_root: str,
-                   local_db: str) -> tuple[list[str], dict[str, str]]:
-    """The client's command line and the environment it adds, for `settings`;
-    `local_db` is the team tables' local database, which it reads in local mode."""
+def server_command(settings, server_js: str, node: str, local_db: str) -> tuple[list[str], dict[str, str]]:
+    """The server's command line and the environment it adds, for `settings`;
+    `local_db` is the team tables' local database, which it reads in local mode.
+    Everything the server is told is in the environment: the command line
+    names the program alone."""
     if settings.signed_in:
-        argv = [node, client_js, "mcp", "--db", f"{settings.url.rstrip('/')}/{settings.team_database}",
-                "--embed-provider", "platform"]
-        env = {**CLOUD_ENV, "INFINO_API_KEY": settings.api_key, "CX_ROOT": empty_root}
+        env = {**CLOUD_ENV, "INFINO_MCP_URI": f"{settings.url.rstrip('/')}/{settings.team_database}",
+               "INFINO_API_KEY": settings.api_key}
     else:
-        argv = [node, client_js, "mcp"]
-        env = {**LOCAL_ENV, "CX_LOCAL_DB": local_db, "CX_ROOT": empty_root}
-    return argv, env
+        env = {**LOCAL_ENV, "INFINO_MCP_URI": local_db}
+    return [node, server_js], env
 
 
 def node_command() -> str:
@@ -95,8 +109,18 @@ def node_command() -> str:
     return shutil.which("node", path=with_hermes_node_path({"PATH": ""})["PATH"]) or "node"
 
 
+def no_server(env) -> str:
+    """Why the tools do not start with the settings in `env`, which lacks
+    SERVER_ENV: what the launcher stops with, and what `hermes infino status`
+    says of an install from before the tools moved (cli.py)."""
+    before = (f" {OLD_SERVER_ENV} is set, by an install from before the tools moved to that package: it "
+              "still cuts long text into chunks, and no longer runs the tools." if env.get(OLD_SERVER_ENV) else "")
+    return (f"{SERVER_ENV} is not set: the path to the Infino MCP server's dist/index.js "
+            f"(npm install @infino-ai/mcp-server, then name the file in the `env` block).{before}")
+
+
 def launch(config, local, *, from_config: bool = True) -> None:
-    """Create the local tables, then become the client (never returns).
+    """Create the local tables, then become the server (never returns).
 
     Hermes starts this process with the config's `env` block as its
     environment. As `hermes infino mcp`, it is Hermes's own command line, which
@@ -110,14 +134,13 @@ def launch(config, local, *, from_config: bool = True) -> None:
     settings = config.load(from_config=from_config)
     store = local.LocalStore.under(config.state_dir(settings.home))
     store.ensure_tables(with_vectors=not settings.signed_in)
-    client_js = os.environ.get("INFINO_CLIENT") or ""
-    if not client_js:
-        sys.exit("INFINO_CLIENT is not set: the path to the Infino client's dist/cli.js")
-    # A folder the client may take as its root; nothing is indexed in it.
-    empty_root = str(config.state_dir(settings.home) / "client-root")
-    os.makedirs(empty_root, exist_ok=True)
-    argv, env = client_command(settings, client_js, node_command(), empty_root, str(store.path))
+    server_js = os.environ.get(SERVER_ENV) or ""
+    if not server_js:
+        sys.exit(no_server(os.environ))
+    argv, env = server_command(settings, server_js, node_command(), str(store.path))
     sys.stdout.flush()
+    # The launcher's settings come last: nothing in the environment it was
+    # started with widens what the server reaches or lets it write.
     os.execvpe(argv[0], argv, {**os.environ, **env})
 
 

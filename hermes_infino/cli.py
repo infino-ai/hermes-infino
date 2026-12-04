@@ -38,6 +38,7 @@ the engine and the model are imported only inside the commands that use them.
 from __future__ import annotations
 
 import argparse
+import os
 import secrets
 import sys
 import time
@@ -125,7 +126,7 @@ def infino_command(args: argparse.Namespace) -> int:
 
 def _status(args) -> int:
     from .backend import Backend
-    from . import tables
+    from . import mcp_launch, tables
 
     settings = config.load()
     b = Backend(settings)
@@ -149,6 +150,11 @@ def _status(args) -> int:
         print(f"   memory vectors {vectors}")
     except Exception:
         pass
+    # An install from before the tools moved to the Infino MCP server: the
+    # launcher stops with this reason, which Hermes shows only in its log.
+    tools_env = {**os.environ, **config.tools_env(settings.mcp_server, settings.home)}
+    if tools_env.get(mcp_launch.OLD_SERVER_ENV) and not tools_env.get(mcp_launch.SERVER_ENV):
+        print(f"tools            not started: {mcp_launch.no_server(tools_env)}")
     if not settings.signed_in:
         print("signed in        no - everything stays on this machine (`hermes infino login` to sign in)")
         return 0
@@ -467,11 +473,11 @@ def _login(args) -> int:
 # -- mcp ----------------------------------------------------------------------
 
 def _mcp(args) -> int:
-    """Become the Infino client, in Hermes's own environment (mcp_launch.py)."""
+    """Become the Infino MCP server, in Hermes's own environment (mcp_launch.py)."""
     from . import local, mcp_launch
 
     mcp_launch.launch(config, local)
-    return 0  # not reached: launch execs the client
+    return 0  # not reached: launch execs the server
 
 
 # -- sync ---------------------------------------------------------------------

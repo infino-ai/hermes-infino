@@ -2,7 +2,7 @@
 
 Only the routes the plugin uses: create a database and its tables, append
 rows, recall memory, delete, and request a free account. The agent's own
-retrieval is the Infino client's MCP server, not this. Standard library
+retrieval is the Infino MCP server, not this. Standard library
 only: the cloud needs nothing beyond Python itself.
 
 Every append is a commit on the platform, and a table takes one write at a
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://api.platform.infino.ws"
 # This plugin's version, kept in step with pyproject.toml and plugin.yaml.
-VERSION = "0.5.9"
+VERSION = "0.6.0"
 # What every request names itself: a front that screens clients by their
 # signature (Cloudflare's Browser Integrity Check) refuses urllib's default,
 # `Python-urllib/3.x`, with a 403 before the platform sees the request.

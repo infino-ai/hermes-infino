@@ -53,8 +53,8 @@ it is. Rows are credited to the owner by one name on every surface: the
 configured name, else the profile, never this machine's user id.
 
 The agent's own retrieval over all of it - and, signed in, the facts, cards
-and joins the platform builds from it - is the Infino client, which Hermes
-runs as an MCP server. Hermes's MCP client does not pass that server's
+and joins the platform builds from it - is the Infino MCP server, which Hermes
+runs for its tools. Hermes's MCP client does not pass that server's
 instructions to the model, so this provider puts them in the system prompt.
 
 The provider never blocks Hermes: writes wait only for the local tables, run
@@ -754,7 +754,8 @@ class InfinoMemoryProvider(MemoryProvider):
     def system_prompt_block(self) -> str:
         if not self._settings:
             return ""
-        tools = instructions.prompt_block(self._settings.mcp_server)
+        tools = instructions.prompt_block(self._settings.mcp_server, local=not self._settings.signed_in,
+                                          embed_transcripts=self._settings.embed_transcripts)
         if self._gateway():
             person = " " + SYSTEM_PROMPT_GATEWAY
             if self._multi_party():
