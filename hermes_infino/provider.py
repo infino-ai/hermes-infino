@@ -104,6 +104,9 @@ MAX_CELL_CHARS = 20_000
 # A long message or tool result is kept whole on this machine and goes to the
 # cloud as chunks (chunks.py), each embedded whole.
 MAX_TEXT_CHARS = 1_000_000
+# How far past a conversation cell's bound its text is scrubbed, so the part
+# kept is scrubbed whole: a secret that straddles the cut goes with what follows.
+SCRUB_MARGIN_CHARS = 4_096
 # Seconds between looks at the profile's sign-in, so a running process picks
 # up `hermes infino login` (or a key set in config) without a restart.
 SETTINGS_RECHECK_S = 30.0
@@ -248,6 +251,15 @@ def _user_entry_forms(text: str, names: tuple[str, ...]) -> list[str]:
 def _clip(text: Any, limit: int = MAX_CELL_CHARS) -> str:
     s = text if isinstance(text, str) else json.dumps(text, default=str)
     return s if len(s) <= limit else s[:limit]
+
+
+def _scrubbed(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
+    """A conversation cell's text, scrubbed of secrets as Hermes scrubs
+    everything leaving the agent (traces.scrub), then cut to `limit`. The
+    cell goes to the team's database, where every teammate reads it; a secret
+    a person typed in a chat is not the team's to read."""
+    s = text if isinstance(text, str) else json.dumps(text, default=str)
+    return _clip(scrub(s[:limit + SCRUB_MARGIN_CHARS]), limit) if s else ""
 
 
 def _scope(value: Any) -> Optional[str]:
@@ -1229,10 +1241,10 @@ class InfinoMemoryProvider(MemoryProvider):
             "turn_id": turn,
             "seq": seq,
             "role": role,
-            "content": _clip(content, MAX_TEXT_CHARS),
+            "content": _scrubbed(content),
             "tool_name": tool_name,
-            "tool_args": _clip(tool_args, MAX_TEXT_CHARS),
-            "tool_result": _clip(tool_result, MAX_TEXT_CHARS),
+            "tool_args": _scrubbed(tool_args),
+            "tool_result": _scrubbed(tool_result),
             "author": author if role == "user" else "",
             "profile": self._profile,
             "platform": self._platform,

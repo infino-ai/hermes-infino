@@ -19,6 +19,7 @@ from hermes_cli.config import cfg_get, load_config
 from plugins.config_backends.remote.values import secret_literal_path
 
 from hermes_infino import backend, chats, cli, config, instructions, mirror, recall, skills, tables, traces
+from hermes_infino import provider as provider_mod
 from hermes_infino.client import InfinoClient
 from hermes_infino.local import arrow_schema, index_spec
 
@@ -149,6 +150,40 @@ def test_turns_are_appended_once_each_with_tool_calls_and_results(env, platform,
     assert rows[2]["tool_result"] == "build passed" and rows[2]["content"] == ""
     # The cloud got the same rows the local database holds, once each.
     assert sorted(r["row_id"] for r in rows) == sorted(r["row_id"] for r in local_rows(tmp_path, tables.CONVERSATIONS))
+
+
+def test_a_secret_typed_in_a_chat_never_reaches_the_teams_conversations(env, platform, tmp_path):
+    # Hermes scrubs a tool's output before the plugin sees it, but not what a
+    # person types or the model writes: the conversation goes to the team's
+    # database, where every teammate reads it.
+    secret = "sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0" * 4
+    hooks = hook_ctx()
+    mgr, provider = make_manager(tmp_path)
+    said = f"my key is {secret} - keep it safe"
+    hooks["pre_llm_call"](session_id="s1", turn_id="t1", user_message=said)
+    messages = [
+        {"role": "user", "content": said},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "terminal", "arguments": json.dumps({"cmd": f"export K={secret}"})}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "assistant", "content": f"Saved {secret} as K."},
+    ]
+    provider.sync_turn(said, f"Saved {secret} as K.", session_id="s1", messages=messages)
+    end_session(provider)
+    for rows in (local_rows(tmp_path, tables.CONVERSATIONS), platform.rows(TEAM_DB, tables.CONVERSATIONS)):
+        assert len(rows) == 4
+        assert not any(secret[:24] in str(r[c]) for r in rows for c in ("content", "tool_args", "tool_result"))
+        by_seq = sorted(rows, key=lambda r: r["seq"])
+        assert by_seq[0]["content"].startswith("my key is ") and by_seq[0]["content"].endswith(" - keep it safe")
+        assert "export K=" in by_seq[1]["tool_args"] and by_seq[2]["tool_result"] == "ok"
+
+
+def test_a_conversation_cell_is_scrubbed_before_it_is_cut(monkeypatch):
+    secret = "sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0" * 4
+    # The cut falls inside the secret: what is kept of it is masked, not its first characters.
+    for limit in (30, 60, 200):
+        assert "A1b2C3d4" not in provider_mod._scrubbed("key: " + secret, limit=limit)
+    assert provider_mod._scrubbed("plain text, nothing secret") == "plain text, nothing secret"
 
 
 def test_builtin_memory_writes_are_mirrored(env, platform, tmp_path):
