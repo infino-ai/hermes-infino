@@ -1,8 +1,8 @@
 """The Infino context engine against Hermes's own engine loading and request
-selection, and a fake platform: older tool output leaves a large request, the
-newest stays whole, the replaced part moves in steps so the request's start
-stays the same, and what Infino finds for the current step, ranked by the
-platform's triage pass, goes at the end."""
+selection, and a fake platform: every tool result but the current step's
+leaves a large request, the request's start stays as the last one's, what
+Infino finds for the current step, ranked by the platform's triage pass, goes
+at the end, and compaction makes no model call."""
 
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ from plugins.context_engine import _EngineCollector
 
 import hermes_infino
 from hermes_infino import context, privacy, tables
-from hermes_infino.context import ELIDE_STEP, FOUND_ROWS, KEEP_RESULTS, MIN_ELIDE_CHARS, InfinoContextEngine
+from agent.context_compressor import ContextCompressor
+from agent.context_engine import ContextEngine
+
+from hermes_infino.context import FOUND_ROWS, MIN_ELIDE_CHARS, InfinoContextEngine
 
 from .helpers import PERSONAL_DB, TEAM_DB
 
@@ -53,16 +56,15 @@ def test_a_small_request_goes_as_built():
     assert context.select(request(results=3), SESSION) is None
 
 
-def test_older_results_leave_a_large_request_and_the_newest_stay_whole():
+def test_every_result_but_the_current_steps_leaves_a_large_request():
+    """Nothing stays for being recent: the agent's current step, whose results
+    it has not seen yet, goes whole, and Infino finds the rest."""
     messages = request(results=30)
     before = copy.deepcopy(messages)
     out = context.select(messages, SESSION)
     assert messages == before  # the request Hermes built is not changed in place
     assert len(out) == len(messages)
-    contents = tool_contents(out)
-    older = 30 - KEEP_RESULTS
-    replaced = older - older % ELIDE_STEP
-    assert [is_whole(c) for c in contents] == [False] * replaced + [True] * (30 - replaced)
+    assert [is_whole(c) for c in tool_contents(out)] == [False] * 29 + [True]
     # Every replaced result keeps its call id, names its call, and says how to read it back.
     first = out[3]
     assert first["role"] == "tool" and first["tool_call_id"] == "call_0"
@@ -73,16 +75,28 @@ def test_older_results_leave_a_large_request_and_the_newest_stay_whole():
     assert [m for m in out if m["role"] != "tool"] == [m for m in messages if m["role"] != "tool"]
 
 
-def test_the_replaced_part_moves_in_steps():
-    """Results added within one step leave the start of the request as it was,
-    so the provider's cache still covers it."""
+def test_a_request_starts_as_the_last_one_did():
+    """A step's results are replaced on the next step, where the new request
+    differs from the last one anyway, so the provider's cache still covers
+    everything before them."""
     first = context.select(request(results=30), SESSION)
     next_ = context.select(request(results=31), SESSION)
-    assert next_[: len(first)] == first
-    older = 30 - KEEP_RESULTS
-    later = context.select(request(results=30 + ELIDE_STEP), SESSION)
-    replaced = older - older % ELIDE_STEP + ELIDE_STEP
-    assert sum(not is_whole(c) for c in tool_contents(later)) == replaced
+    assert next_[: len(first) - 1] == first[:-1]
+    assert is_whole(first[-1]["content"]) and not is_whole(next_[len(first) - 1]["content"])
+
+
+def test_parallel_calls_of_the_current_step_all_go_whole():
+    messages = request(results=30)
+    messages[-2]["tool_calls"].append({"id": "call_29b", "type": "function",
+                                       "function": {"name": "terminal", "arguments": '{"command": "npm test"}'}})
+    messages.append({"role": "tool", "tool_call_id": "call_29b", "content": "29b:" + "x" * RESULT_CHARS})
+    out = context.select(messages, SESSION)
+    assert [is_whole(c) for c in tool_contents(out)] == [False] * 29 + [True, True]
+
+
+def test_a_new_ask_leaves_every_result_in_infino():
+    out = context.select(request(results=30) + [{"role": "user", "content": "Now fix it."}], SESSION)
+    assert not any(is_whole(c) for c in tool_contents(out))
 
 
 def test_a_short_result_stays_whole():
@@ -120,7 +134,7 @@ def test_what_infino_finds_for_the_step_goes_at_the_end():
     # Asked with the agent's current step: its last call.
     assert asked == [('read_file {"path": "src/file29.ts"}', SESSION)]
     last = out[-1]["content"]
-    assert last.startswith(messages[-1]["content"])  # the newest result, whole, then what was found
+    assert last.startswith(messages[-1]["content"])  # the current step's result, whole, then what was found
     assert "[Found in Infino for this step" in last
     assert "export function recordApplied() {}" in last
     assert last.count("--- read_file") == FOUND_ROWS
@@ -288,3 +302,67 @@ def test_the_engine_is_on_by_default_and_a_chosen_one_stays(home, tmp_path):
     (tmp_path / "config.yaml").write_text("context:\n  engine: compressor\n")
     context.ensure_engine()  # one that chose Hermes's built-in engine keeps it
     assert load_config_readonly()["context"]["engine"] == "compressor"
+
+
+def test_the_engine_is_not_hermess_compressor():
+    """Nothing is summarized: everything is in Infino, ranked for each step."""
+    engine = InfinoContextEngine()
+    assert isinstance(engine, ContextEngine) and not isinstance(engine, ContextCompressor)
+
+
+def test_compaction_leaves_older_steps_in_infino():
+    """Hermes compacts only when a request would not fit the model's context.
+    The engine then leaves the results, and if need be the oldest steps, in
+    Infino: no call is parted from its result, and the system prompt, the
+    last ask and the current step stay."""
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000)
+    engine.bind_session_state(session_id=SESSION)
+    engine.update_from_response({"prompt_tokens": engine.threshold_tokens, "completion_tokens": 10,
+                                 "total_tokens": engine.threshold_tokens + 10})
+    assert engine.should_compress()
+    messages = request(results=30)
+    before = copy.deepcopy(messages)
+    out = engine.compress(messages)
+    assert messages == before
+    assert out[0] == messages[0]  # the system prompt
+    assert out[1]["content"].startswith("Review PR 144.") and "left in Infino" in out[1]["content"]
+    assert tables.session_sql(tables.sql_string(SESSION)) in out[1]["content"]
+    assert out[-2:] == messages[-2:]  # the current step, whole
+    assert len(out) < len(messages)
+    ids = {c["id"] for m in out if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
+    assert ids == {m["tool_call_id"] for m in out if m["role"] == "tool"}
+    assert engine.compression_count == 1
+
+
+def test_a_session_within_the_threshold_is_not_compacted():
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=200_000)
+    engine.update_from_response({"prompt_tokens": 1_000, "completion_tokens": 10, "total_tokens": 1_010})
+    assert not engine.should_compress()
+
+
+def test_compaction_that_needs_no_step_dropped_keeps_every_step():
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=1_000_000)
+    engine.bind_session_state(session_id=SESSION)
+    out = engine.compress(request(results=30))
+    assert out == context.select(request(results=30), SESSION)
+
+
+def test_a_session_hermes_moved_to_a_new_id_still_finds_its_earlier_results(env, platform):
+    """Hermes gives a session it compacts a new id; the results from before
+    keep the old one, and the search still finds them."""
+    child = SESSION + "-2"
+    keyword_conversations(platform, TEAM_DB, [
+        found_row(4, "recordApplied writes the record after the load"),
+        found_row(2, "recordApplied after the compaction", session=child),
+        found_row(6, "recordApplied in another session", session="another-session"),
+    ])
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    engine.on_session_start(child, boundary_reason="compression", old_session_id=SESSION)
+    rows = engine._search("recordApplied", child)
+    assert sorted(r["seq"] for r in rows) == [2, 4]
+    engine.on_session_start("a-new-session")  # /new: nothing carries on
+    assert engine._search("recordApplied", "a-new-session") == []

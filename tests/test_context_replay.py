@@ -3,8 +3,9 @@ Hermes would send it, checked for what Hermes and the providers rely on:
 
 - every request keeps Hermes's messages, roles and order, and each tool result
   its call id, so each call still has its result;
-- the prompt, the task and every assistant message go unchanged; the newest
-  results go whole; only older results are replaced, and only in the request;
+- the prompt, the task and every assistant message go unchanged; the current
+  step's results go whole; only older results are replaced, and only in the
+  request;
 - what Infino found rides on the last message only;
 - each request starts as the one before did, so the provider's cache holds;
 - Hermes's own converters turn every request into a valid Anthropic and
@@ -19,7 +20,6 @@ import json
 import pytest
 
 from hermes_infino import context
-from hermes_infino.context import ELIDE_STEP, KEEP_RESULTS
 
 SESSION = "20261204_231500_replay"
 STEPS = 70
@@ -89,9 +89,8 @@ def test_every_request_keeps_hermes_messages_roles_and_call_ids():
                 if s is not sent[-1]:
                     assert s == b
             assert set(s) == set(b)  # no key added or dropped
-        tools = [i for i, m in enumerate(built) if m["role"] == "tool"]
-        # The newest results go whole.
-        for i in tools[-KEEP_RESULTS:]:
+        # The current step's results go whole.
+        for i in range(context._current(built), len(built)):
             assert text(sent[i]).startswith(text(built[i]))
         # Each call's result is still right after its call, under its id.
         ids = {c["id"] for m in sent if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
@@ -107,18 +106,16 @@ def test_found_rows_ride_on_the_last_message_only():
 
 
 def test_each_request_starts_as_the_one_before_did():
-    """Apart from the step at which the replaced part grows, a request's
-    messages before the newest step are the previous request's, so the
-    provider's prompt cache covers them."""
+    """A request's messages before the previous step's results are the
+    previous request's, so the provider's prompt cache covers them. Only the
+    first request that is replaced at all starts differently."""
     pairs = replay()
     moved = 0
-    for (_, prev), (_, sent) in zip(pairs, pairs[1:]):
-        shared = len(prev) - 1  # the previous request's last message carried what was found
+    for (prev_built, prev), (_, sent) in zip(pairs, pairs[1:]):
+        shared = context._current(prev_built)
         if sent[:shared] != prev[:shared]:
             moved += 1
-    # The cut moves once per ELIDE_STEP results, not on every request.
-    tool_results = sum(m["role"] == "tool" for m in session(STEPS))
-    assert moved <= tool_results // ELIDE_STEP + 1
+    assert moved <= 1
 
 
 def test_hermes_converts_every_request_for_anthropic():

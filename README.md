@@ -324,7 +324,7 @@ A profile set up this way uses the personal database from its `login` only while
 
 ## Smaller requests in long sessions
 
-Hermes sends every model request with the session's whole history, so an agent that reads files and runs commands for many steps sends every earlier result again on each step. The plugin already writes each tool result to `conversations` as it happens, so it is also the profile's context engine, and sends what Infino finds for the agent's current step in place of that history. It is on by default: when the plugin loads in a profile that has chosen no context engine, it sets
+Hermes sends every model request with the session's whole history, so an agent that reads files and runs commands for many steps sends every earlier result again on each step, and near the model's context limit Hermes has a model summarize the history. The plugin already writes every message and tool result to `conversations` as it happens, so it is also the profile's context engine: it sends what Infino ranks as relevant to the agent's current step in place of that history, and never summarizes. It is on by default: when the plugin loads in a profile that has chosen no context engine, it sets
 
 ```yaml
 context:
@@ -335,12 +335,12 @@ in the profile's `config.yaml`, and Hermes uses it from the next session on.
 
 Once a request passes about 240,000 characters:
 
-- Each tool result older than the newest 12 is replaced, in that request only, by a line naming the call and the `infino_sql` query that reads its output back. Results under 2,000 characters stay.
+- Every tool result except the current step's (the results of the agent's last calls, which it hasn't seen yet) is replaced, in that request only, by a line naming the call and the `infino_sql` query that reads its output back. Results under 2,000 characters stay.
 - The agent's current step (its last message and the calls in it) is searched in this session's `conversations` rows, the search's pool is ranked for that step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`), and the best five of this session's earlier results go at the end of the request.
 
-Hermes's saved history isn't changed. The replaced part grows 8 results at a time and what Infino found goes on the request's last message, so most requests start the same way as the one before and the provider's prompt cache still covers them. Each search waits at most 5 seconds; one that fails or times out leaves the request with the replaced lines alone. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing.
+Hermes's saved history isn't changed. A step's results are replaced on the next step, where the request differs from the one before anyway, and what Infino found goes on the request's last message, so each request starts the same way as the one before and the provider's prompt cache still covers it. Each search waits at most 5 seconds; one that fails or times out leaves the request with the replaced lines alone. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing.
 
-Everything else is Hermes's own compressor, which still compacts a session near the model's context limit, with its defaults. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
+If a session still nears the model's context limit, the engine compacts it with no model call: the same results are left in Infino in the saved history, and if that isn't enough, the oldest steps too, with a line on the last ask saying where they are. The system prompt, the last ask and the current step always stay. When Hermes moves a compacted session to a new id, the search still finds the results from before. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
 
 ## Settings
 

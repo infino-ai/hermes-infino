@@ -6,8 +6,9 @@ trace hooks, which run while the provider is active, and the team's shared
 skills.
 
 It is also the profile's context engine (`context.engine: infino`, context.py,
-set on load when the profile has chosen none): Hermes's compressor, whose
-requests leave older tool output in Infino. For that Hermes loads this same
+set on load when the profile has chosen none): its requests carry what
+Infino ranks for the agent's current step in place of older tool output, and
+nothing is summarized. For that Hermes loads this same
 directory again, with a context that collects only the engine.
 """
 

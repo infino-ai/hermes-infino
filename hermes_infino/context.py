@@ -1,36 +1,40 @@
-"""The Infino context engine: a long session's requests carry its recent steps
-whole, and in place of its older tool output, what Infino finds for the
-current step.
+"""The Infino context engine: a long session's requests carry the agent's
+current step whole and, in place of everything older, what Infino ranks as
+relevant to that step.
 
 Hermes builds every model request from the session's whole history, so an
 agent that reads files and runs commands for many steps sends every earlier
-result again on each step. Within one turn nothing shortens them: the built-in
-compressor prunes tool output only from turns that have ended, and summarizes
-only near the context limit. This plugin already writes every tool result to
-Infino's `conversations` table as it happens, whole (live.py), so older output
-does not have to ride on every request: Infino can find the part of it the
-agent needs now.
+result again on each step, and near the model's context limit Hermes's
+built-in compressor has a model summarize the history, losing what the summary
+leaves out. Neither is needed here. This plugin writes every message and tool
+result to Infino's `conversations` table as it happens, whole and embedded
+(live.py), so nothing has to ride on every request or be summarized: Infino
+finds the part the agent needs now.
 
-The engine is Hermes's own ContextCompressor (compaction near the context
-limit, unchanged) plus `select_context()`, which Hermes calls before every
-model request. Once a request is large (ELIDE_FROM_CHARS):
+`select_context()`, which Hermes calls before every model request, does it.
+Once a request is large (ELIDE_FROM_CHARS):
 
-- Each tool result older than the newest KEEP_RESULTS is replaced, in that
-  request only, by a line naming the call and the query that reads it back.
-- The agent's current step (its last message and the calls in it) is searched
+- Every tool result except the current step's (the results of the agent's
+  last calls, which it is about to act on) is replaced, in that request only,
+  by a line naming the call and the query that reads it back from Infino.
+- The current step (the agent's last message and the calls in it) is searched
   in the session's `conversations` rows in Infino, the search's pool ranked
   for that step by the platform's triage pass (the search's `rerank`, as
-  recall's ranked search sends it), and the best of this session's earlier
+  recall's ranked search sends it), and the best of the session's earlier
   results go at the end of the request.
 
 Hermes's saved history is untouched, so a later request can still carry any
 result whole.
 
-The provider caches the start of each request, and a request whose start
-changes is billed again in full from the change on. So the line between kept
-and replaced moves in steps of ELIDE_STEP results, not one result per
-request, and what Infino found goes on the request's last message, which is
-new on every request anyway.
+The provider caches the start of each request. A step's results are replaced
+on the next step, right where the new request differs from the last one
+anyway, so the cached start holds; what Infino found goes on the last message,
+which is new on every request.
+
+`compress()`, which Hermes calls only when a request would still not fit the
+model's context, makes no model call: it does what `select_context()` does to
+the saved history, and if that is not enough, leaves the oldest steps in Infino
+too (FIT_TO_THRESHOLD), with a line saying where they are.
 
 It is the profile's engine by default: loading the plugin sets `context.engine:
 infino` in the profile's config.yaml when the profile has chosen no engine
@@ -46,7 +50,7 @@ import logging
 import time
 from typing import Any, Callable, Optional
 
-from agent.context_compressor import ContextCompressor
+from agent.context_engine import ContextEngine
 
 from . import backend, config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
@@ -59,14 +63,16 @@ ENGINE_NAME = "infino"
 # A request below this many characters of message text (about 60,000 tokens)
 # goes out as Hermes built it.
 ELIDE_FROM_CHARS = 240_000
-# The newest tool results, which the agent is working from, always go whole.
-KEEP_RESULTS = 12
-# The kept/replaced line moves this many results at a time (the provider's cache).
-ELIDE_STEP = 8
 # A result shorter than this costs less than the line that would replace it.
 MIN_ELIDE_CHARS = 2_000
 # How much of a call's arguments a line repeats.
 ARGS_CHARS = 300
+# Hermes's own estimate of a token, in characters (estimate_messages_tokens_rough).
+CHARS_PER_TOKEN = 4
+# What compress() brings the history down to, as a share of Hermes's
+# compaction threshold: far enough under it that the next steps do not ask
+# for another compaction at once.
+FIT_TO_THRESHOLD = 0.5
 
 # The search for the current step: how much of the step it is asked with, how
 # many rows the ranked search returns (rows of other sessions are dropped after),
@@ -119,12 +125,14 @@ def _short(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
+def _where(session: str) -> str:
+    return (f"read it with `infino_sql`: {tables.session_sql(tables.sql_string(session))}" if session
+            else "this session's messages and tool results are in Infino's `conversations` table")
+
+
 def elided(name: str, args: str, chars: int, session: str) -> str:
     """What a replaced result says instead: the call, its size, and how to read it from Infino."""
-    where = (
-        f"Its full result is in Infino; read it with `infino_sql`: {tables.session_sql(tables.sql_string(session))}"
-        if session else "This session's messages and tool results are in Infino's `conversations` table."
-    )
+    where = f"Its full result is in Infino; {_where(session)}."
     return (
         f"[Output of an earlier call, left out of this request to keep it small: "
         f"{name or 'tool'}({_short(args, ARGS_CHARS)}), {chars:,} characters. {where} Or make the call again.]"
@@ -174,29 +182,43 @@ def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:
     return {**message, "content": f"{_text(content)}\n\n{text}"}
 
 
-def select(messages: list[dict[str, Any]], session: str = "",
-           search: Optional[Search] = None) -> Optional[list[dict[str, Any]]]:
-    """The request to send instead of `messages`, or None to send it as it is.
-    `session` is the Hermes session the request belongs to; `search(query,
-    session)` returns this session's earlier tool results for the query, best
-    first (None: nothing is searched)."""
-    if sum(len(_text(m.get("content"))) for m in messages) < ELIDE_FROM_CHARS:
-        return None
-    results = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-    older = len(results) - KEEP_RESULTS
-    if older < ELIDE_STEP:
-        return None
+def _chars(messages: list[dict[str, Any]]) -> int:
+    return sum(len(_text(m.get("content"))) for m in messages)
+
+
+def _current(messages: list[dict[str, Any]]) -> int:
+    """Where the current step's results start: after the agent's last message.
+    The results there answer its last calls; it has not seen them yet."""
+    return 1 + max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+
+
+def _replace_results(messages: list[dict[str, Any]], session: str) -> tuple[list[dict[str, Any]], bool]:
+    """`messages` with every tool result before the current step left in
+    Infino; whether any was."""
     calls = _calls(messages)
     out = list(messages)
     replaced = False
-    for i in results[: older - older % ELIDE_STEP]:
-        m = out[i]
+    for i, m in enumerate(messages[: _current(messages)]):
+        if m.get("role") != "tool":
+            continue
         chars = len(_text(m.get("content")))
         if chars < MIN_ELIDE_CHARS:
             continue
         name, args = calls.get(str(m.get("tool_call_id", "")), ("", ""))
         out[i] = {**m, "content": elided(name, args, chars, session)}
         replaced = True
+    return out, replaced
+
+
+def select(messages: list[dict[str, Any]], session: str = "",
+           search: Optional[Search] = None) -> Optional[list[dict[str, Any]]]:
+    """The request to send instead of `messages`, or None to send it as it is.
+    `session` is the Hermes session the request belongs to; `search(query,
+    session)` returns this session's earlier tool results for the query, best
+    first (None: nothing is searched)."""
+    if _chars(messages) < ELIDE_FROM_CHARS:
+        return None
+    out, replaced = _replace_results(messages, session)
     if not replaced:
         return None
     if search is not None and session and out[-1].get("role") in ("tool", "user"):
@@ -214,6 +236,48 @@ def select(messages: list[dict[str, Any]], session: str = "",
         if rows:
             out[-1] = _with_text(out[-1], found_block(rows))
     return out
+
+
+def _steps(messages: list[dict[str, Any]], start: int) -> list[tuple[int, int]]:
+    """The steps from `start` on, as (first, end) index pairs: each message
+    with the tool results that follow it, so no call is parted from its result."""
+    bounds = [i for i in range(start, len(messages)) if messages[i].get("role") != "tool"]
+    return [(b, (bounds[k + 1] if k + 1 < len(bounds) else len(messages))) for k, b in enumerate(bounds)]
+
+
+def fit(messages: list[dict[str, Any]], session: str, budget_chars: int) -> list[dict[str, Any]]:
+    """`messages` with no model call, in `budget_chars` where it can be: every
+    result before the current step left in Infino, then, while that is not
+    enough, the oldest steps too. The system prompt, the last thing the agent
+    was asked and its current step always stay; a line on the last ask says
+    where the steps left out are."""
+    out, _ = _replace_results(messages, session)
+    if budget_chars <= 0 or _chars(out) <= budget_chars:
+        return out
+    head = 0
+    while head < len(out) and out[head].get("role") == "system":
+        head += 1
+    asks = [i for i, m in enumerate(out) if m.get("role") == "user"]
+    ask = asks[-1] if asks else None
+    steps = _steps(out, head)[:-1]  # the current step stays
+    drop: set[int] = set()
+    over = _chars(out) - budget_chars
+    for first, end in steps:
+        if over <= 0:
+            break
+        if ask is not None and first <= ask < end:
+            continue  # the last ask stays
+        drop.update(range(first, end))
+        over -= _chars(out[first:end])
+    if not drop:
+        return out
+    kept = [m for i, m in enumerate(out) if i not in drop]
+    if ask is not None:
+        note = (f"[{len(drop)} earlier messages of this session were left in Infino to keep the session within "
+                f"the model's context; {_where(session)}.]")
+        at = ask - sum(1 for i in drop if i < ask)
+        kept[at] = _with_text(kept[at], note)
+    return kept
 
 
 def _client(s: config.Settings, deadline: float) -> InfinoClient:
@@ -242,19 +306,52 @@ def ensure_engine() -> None:
         logger.info("infino: context.engine was not set (%s)", e)
 
 
-class InfinoContextEngine(ContextCompressor):
-    """Hermes's ContextCompressor, whose requests leave older tool output in
-    Infino and carry what Infino finds for the current step."""
+class InfinoContextEngine(ContextEngine):
+    """A Hermes context engine whose requests leave older tool output in
+    Infino and carry what Infino ranks for the current step, and that never
+    has a model summarize the session."""
 
     def __init__(self) -> None:
-        # Hermes sets the model, its context length and the provider with
-        # update_model() once it has chosen this engine.
-        super().__init__(model="", quiet_mode=True)
+        # Hermes sets the model and its context length with update_model() once
+        # it has chosen this engine, and the session with bind_session_state().
+        self._session_id = ""
+        # The sessions this one carries on from: Hermes moves a session it
+        # compacts to a new id, and the earlier results keep the old one.
+        self._earlier: tuple[str, ...] = ()
         self._keyword_only = False
 
     @property
     def name(self) -> str:
         return ENGINE_NAME
+
+    def bind_session_state(self, session_db: Any = None, session_id: str = "") -> None:
+        if session_id != self._session_id:
+            self._earlier = ()
+        self._session_id = session_id or ""
+
+    def on_session_start(self, session_id: str, **kwargs: Any) -> None:
+        old = str(kwargs.get("old_session_id") or "")
+        if kwargs.get("boundary_reason") == "compression" and old and old != session_id:
+            self._earlier = (*self._earlier, old)
+        elif session_id != self._session_id:
+            self._earlier = ()
+        self._session_id = session_id or ""
+
+    def update_from_response(self, usage: dict[str, Any]) -> None:
+        self.last_prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        self.last_completion_tokens = int(usage.get("completion_tokens") or 0)
+        self.last_total_tokens = int(usage.get("total_tokens") or 0)
+
+    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+        tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
+        return bool(self.threshold_tokens) and tokens >= self.threshold_tokens
+
+    def compress(self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None,
+                 focus_topic: Optional[str] = None, force: bool = False, memory_context: str = "",
+                 ) -> list[dict[str, Any]]:
+        """The session within the model's context, with no model call (fit)."""
+        self.compression_count += 1
+        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD) * CHARS_PER_TOKEN)
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None) -> list[dict]:
         """This session's tool results in Infino for `query`: the search's pool
@@ -273,7 +370,8 @@ class InfinoContextEngine(ContextCompressor):
         else:
             database = s.team_database
         rows = self._ranked(s, database, query, rank=True, deadline=time.monotonic() + SEARCH_TIMEOUT_S)
-        return [r for r in rows if r.get("session_id") == session and r.get("role") == "tool" and r.get("tool_result")]
+        sessions = {session, *self._earlier}
+        return [r for r in rows if r.get("session_id") in sessions and r.get("role") == "tool" and r.get("tool_result")]
 
     def _ranked(self, s: config.Settings, database: str, query: str, rank: bool, deadline: float) -> list[dict]:
         question = query if rank else None
@@ -302,6 +400,5 @@ class InfinoContextEngine(ContextCompressor):
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
-        # ContextCompressor.bind_session_state keeps the session Hermes runs it in.
-        return select(request_messages, getattr(self, "_session_id", "") or "",
+        return select(request_messages, self._session_id,
                       lambda query, session: self._search(query, session, request_messages))
