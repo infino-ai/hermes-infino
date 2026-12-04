@@ -75,6 +75,11 @@ PACKAGE = "hermes_infino_launch"
 # outside its npm package, so reinstalling the tools does not download the
 # model again.
 MODEL_CACHE_DIR = Path("cache") / "infino" / "embedding-model"
+# The local model's files the server reads, laid out under that folder as
+# transformers.js keeps them (<model>/<file>): the two large ones the plugin
+# downloads itself (embed.py), and two small ones only the server reads.
+MODEL_FILES_KEPT = ("onnx/model.onnx", "tokenizer.json")
+MODEL_FILES_SMALL = ("config.json", "tokenizer_config.json")
 
 
 def _load_plugin():
@@ -123,15 +128,63 @@ def no_server(env) -> str:
             f"(npm install @infino-ai/mcp-server, then name the file in the `env` block).{before}")
 
 
-def model_env(settings) -> dict[str, str]:
+def model_env(settings, embed=None) -> dict[str, str]:
     """How the server keeps and loads its local embedding model, which embeds
     a question for a search by meaning on this machine's database and on a
-    cloud table this machine embeds for (`local_embedding`): loaded as the
-    server starts, not on the first search, which otherwise waits for its
-    first download (about 90 MB), and kept under the Hermes home. Defaults:
-    the `env` block may set either otherwise. A server too old to know these
-    settings ignores them."""
-    return {"INFINO_MCP_EMBED_WARM": "1", "INFINO_MCP_EMBED_CACHE": str(settings.home / MODEL_CACHE_DIR)}
+    cloud table this machine embeds for (`local_embedding`). Its files are
+    kept under the Hermes home (INFINO_MCP_EMBED_CACHE), linked to the copy
+    the plugin downloaded where there is one (link_model), so the server
+    downloads nothing. It is loaded as the server starts
+    (INFINO_MCP_EMBED_WARM), so the first search does not wait for it, where
+    the server will embed: on this machine's database, or where the plugin
+    has the model, which it downloads only for a cloud table it embeds for. On
+    an account the cloud embeds for, nothing is loaded or downloaded. These
+    are defaults the `env` block may override; a server too old to know them
+    ignores them."""
+    cache = settings.home / MODEL_CACHE_DIR
+    env = {"INFINO_MCP_EMBED_CACHE": str(cache)}
+    if link_model(cache, embed) or not settings.signed_in:
+        env["INFINO_MCP_EMBED_WARM"] = "1"
+    return env
+
+
+def link_model(cache: Path, embed=None) -> bool:
+    """Lay the plugin's downloaded copy of its embedding model out under
+    `cache` as the server reads it: links to the large files, and the small
+    ones fetched beside them. Whether every file is there; False, changing
+    nothing, when the plugin has not downloaded the model (the server then
+    downloads it, if it needs it)."""
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError:
+        return False
+    model = embed.MODEL if embed is not None else "Xenova/all-MiniLM-L6-v2"
+    target = cache / model
+    try:
+        kept = {f: Path(hf_hub_download(model, f, local_files_only=True)) for f in MODEL_FILES_KEPT}
+    except Exception:
+        return False
+    try:
+        for name in MODEL_FILES_KEPT + MODEL_FILES_SMALL:
+            dest = target / name
+            if dest.exists():
+                continue
+            source = kept.get(name) or Path(hf_hub_download(model, name))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fresh = dest.with_name(dest.name + ".link")
+            fresh.unlink(missing_ok=True)
+            fresh.symlink_to(source.resolve())
+            os.replace(fresh, dest)
+    except Exception:  # offline, or a folder it cannot write: the server fetches what it lacks
+        return all((target / name).exists() for name in MODEL_FILES_KEPT + MODEL_FILES_SMALL)
+    return True
+
+
+def _embed_of(config):
+    """The plugin's embed module, beside the `config` module launch was given."""
+    import importlib
+
+    return importlib.import_module(f"{config.__name__.rsplit('.', 1)[0]}.embed")
 
 
 def launch(config, local, *, from_config: bool = True) -> None:
@@ -157,7 +210,7 @@ def launch(config, local, *, from_config: bool = True) -> None:
     # The model's settings are defaults the environment may override; the
     # launcher's own come last: nothing in the environment it was started
     # with widens what the server reaches or lets it write.
-    os.execvpe(argv[0], argv, {**model_env(settings), **os.environ, **env})
+    os.execvpe(argv[0], argv, {**model_env(settings, _embed_of(config)), **os.environ, **env})
 
 
 def main() -> None:

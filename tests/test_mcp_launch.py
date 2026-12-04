@@ -189,18 +189,54 @@ def test_as_a_script_its_modules_load_under_their_own_name(monkeypatch):
         monkeypatch.delitem(sys.modules, name)
 
 
-@pytest.mark.parametrize("signed_in", [False, True])
-def test_the_server_loads_its_model_as_it_starts_and_keeps_it_under_the_hermes_home(started, home, platform, tmp_path,
-                                                                                  signed_in):
-    # Otherwise the first search by meaning waits for the model's first
-    # download, or for ever where it stalls, and a reinstall downloads it again.
+@pytest.mark.parametrize("signed_in,linked,warm", [(False, False, True), (True, True, True), (True, False, False)])
+def test_the_server_loads_its_model_as_it_starts_where_it_will_embed(started, home, platform, tmp_path, monkeypatch,
+                                                                    signed_in, linked, warm):
+    # Otherwise the first search by meaning waits for the model's download.
+    # Signed in, the server embeds only for a cloud table this machine embeds
+    # for, and only then has the plugin downloaded the model: an account the
+    # cloud embeds for loads and downloads nothing.
+    monkeypatch.setattr(mcp_launch, "link_model", lambda cache, embed=None: linked)
     if signed_in:
         home.setenv("INFINO_API_KEY", "the-key")
         home.setenv("INFINO_TEAM_DATABASE", TEAM_DB)
         home.setenv("INFINO_URL", platform.url)
     mcp_launch.launch(config, local)
-    assert started["env"]["INFINO_MCP_EMBED_WARM"] == "1"
     assert started["env"]["INFINO_MCP_EMBED_CACHE"] == str(tmp_path / "cache" / "infino" / "embedding-model")
+    assert started["env"].get("INFINO_MCP_EMBED_WARM") == ("1" if warm else None)
+
+
+def test_the_plugins_model_is_laid_out_for_the_server_with_no_second_download(tmp_path, monkeypatch):
+    hub = tmp_path / "hub"
+    for name in ("onnx/model.onnx", "tokenizer.json", "config.json", "tokenizer_config.json"):
+        (hub / name).parent.mkdir(parents=True, exist_ok=True)
+        (hub / name).write_text(name)
+    asked = []
+
+    def hf_hub_download(model, name, local_files_only=False):
+        asked.append((name, local_files_only))
+        return str(hub / name)
+
+    import huggingface_hub
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    cache = tmp_path / "cache"
+    assert mcp_launch.link_model(cache)
+    model = cache / "Xenova" / "all-MiniLM-L6-v2"
+    assert (model / "onnx" / "model.onnx").resolve() == (hub / "onnx" / "model.onnx").resolve()
+    assert (model / "config.json").read_text() == "config.json"
+    # The large files are only ever looked up on this machine.
+    assert ("onnx/model.onnx", True) in asked and ("onnx/model.onnx", False) not in asked
+    assert mcp_launch.link_model(cache)  # again: nothing to do
+
+
+def test_without_the_plugins_model_nothing_is_laid_out(tmp_path, monkeypatch):
+    def not_downloaded(model, name, local_files_only=False):
+        raise FileNotFoundError(name)
+
+    import huggingface_hub
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", not_downloaded)
+    assert not mcp_launch.link_model(tmp_path / "cache")
+    assert not (tmp_path / "cache").exists()
 
 
 def test_the_env_block_may_set_how_the_model_is_kept(started, home, tmp_path):
