@@ -187,3 +187,25 @@ def test_as_a_script_its_modules_load_under_their_own_name(monkeypatch):
     assert cfg is not config  # never the package the test imported
     for name in [n for n in sys.modules if n.startswith(mcp_launch.PACKAGE)]:
         monkeypatch.delitem(sys.modules, name)
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_the_server_loads_its_model_as_it_starts_and_keeps_it_under_the_hermes_home(started, home, platform, tmp_path,
+                                                                                  signed_in):
+    # Otherwise the first search by meaning waits for the model's first
+    # download, or for ever where it stalls, and a reinstall downloads it again.
+    if signed_in:
+        home.setenv("INFINO_API_KEY", "the-key")
+        home.setenv("INFINO_TEAM_DATABASE", TEAM_DB)
+        home.setenv("INFINO_URL", platform.url)
+    mcp_launch.launch(config, local)
+    assert started["env"]["INFINO_MCP_EMBED_WARM"] == "1"
+    assert started["env"]["INFINO_MCP_EMBED_CACHE"] == str(tmp_path / "cache" / "infino" / "embedding-model")
+
+
+def test_the_env_block_may_set_how_the_model_is_kept(started, home, tmp_path):
+    home.setenv("INFINO_MCP_EMBED_WARM", "0")
+    home.setenv("INFINO_MCP_EMBED_CACHE", str(tmp_path / "models"))
+    mcp_launch.launch(config, local)
+    assert started["env"]["INFINO_MCP_EMBED_WARM"] == "0"
+    assert started["env"]["INFINO_MCP_EMBED_CACHE"] == str(tmp_path / "models")

@@ -71,6 +71,10 @@ CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
 SERVER_ENV = "INFINO_TOOLS"
 OLD_SERVER_ENV = "INFINO_CLIENT"
 PACKAGE = "hermes_infino_launch"
+# Where the server keeps its embedding model's files, under the Hermes home:
+# outside its npm package, so reinstalling the tools does not download the
+# model again.
+MODEL_CACHE_DIR = Path("cache") / "infino" / "embedding-model"
 
 
 def _load_plugin():
@@ -119,6 +123,17 @@ def no_server(env) -> str:
             f"(npm install @infino-ai/mcp-server, then name the file in the `env` block).{before}")
 
 
+def model_env(settings) -> dict[str, str]:
+    """How the server keeps and loads its local embedding model, which embeds
+    a question for a search by meaning on this machine's database and on a
+    cloud table this machine embeds for (`local_embedding`): loaded as the
+    server starts, not on the first search, which otherwise waits for its
+    first download (about 90 MB), and kept under the Hermes home. Defaults:
+    the `env` block may set either otherwise. A server too old to know these
+    settings ignores them."""
+    return {"INFINO_MCP_EMBED_WARM": "1", "INFINO_MCP_EMBED_CACHE": str(settings.home / MODEL_CACHE_DIR)}
+
+
 def launch(config, local, *, from_config: bool = True) -> None:
     """Create the local tables, then become the server (never returns).
 
@@ -139,9 +154,10 @@ def launch(config, local, *, from_config: bool = True) -> None:
         sys.exit(no_server(os.environ))
     argv, env = server_command(settings, server_js, node_command(), str(store.path))
     sys.stdout.flush()
-    # The launcher's settings come last: nothing in the environment it was
-    # started with widens what the server reaches or lets it write.
-    os.execvpe(argv[0], argv, {**os.environ, **env})
+    # The model's settings are defaults the environment may override; the
+    # launcher's own come last: nothing in the environment it was started
+    # with widens what the server reaches or lets it write.
+    os.execvpe(argv[0], argv, {**model_env(settings), **os.environ, **env})
 
 
 def main() -> None:
