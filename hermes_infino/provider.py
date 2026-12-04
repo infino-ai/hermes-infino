@@ -215,6 +215,13 @@ SYSTEM_PROMPT_GATEWAY = (
 SYSTEM_PROMPT_NO_PERSONAL = (
     "This profile is shared, so no personal memory is kept here: do not save a person's private matters."
 )
+# Where a group chat's saves go: the chat's own, not the whole team's
+# (_kept_for, recall.py), which the model otherwise reports as "team memory",
+# and warns of reaching other teams, wrongly.
+SYSTEM_PROMPT_GROUP_SAVES = (
+    "This is a group chat: what you save here is kept for this chat and recalled here alone, not in other chats or "
+    "direct messages, though teammates' agents can read it with the Infino tools. Say it was saved for this chat."
+)
 # Nor does a session several parties share, whoever's profile it is.
 SYSTEM_PROMPT_NO_PERSONAL_GROUP = (
     "Several parties share this conversation, so no personal memory is kept here: do not save a person's "
@@ -762,6 +769,8 @@ class InfinoMemoryProvider(MemoryProvider):
                 person += " " + SYSTEM_PROMPT_NO_PERSONAL_GROUP
             elif not self._settings.personal_profile:
                 person += " " + SYSTEM_PROMPT_NO_PERSONAL
+            if self._chat().group:
+                person += " " + SYSTEM_PROMPT_GROUP_SAVES
         else:
             person = " " + SYSTEM_PROMPT_PERSON.format(author=self._author) if self._author else ""
         return SYSTEM_PROMPT + person + ("\n\n" + tools if tools else "")

@@ -19,6 +19,7 @@ from hermes_cli.config import cfg_get, load_config
 from plugins.config_backends.remote.values import secret_literal_path
 
 from hermes_infino import backend, chats, cli, config, instructions, mirror, recall, skills, tables, traces
+from hermes_infino import provider as provider_mod
 from hermes_infino.client import InfinoClient
 from hermes_infino.local import arrow_schema, index_spec
 
@@ -287,6 +288,17 @@ def test_a_gateway_turn_naming_nobody_is_not_put_on_the_owner(env, platform, tmp
                    key=lambda r: r["session_id"])
     assert [r["author"] for r in users] == ["", "T99"]
     assert "You are working with alice" not in provider.system_prompt_block()
+
+
+def test_a_group_chat_is_told_its_saves_are_kept_for_it(env, platform, tmp_path, monkeypatch):
+    # The model otherwise reports a group's note as "saved to team memory",
+    # and refuses notes it wrongly thinks every chat would recall.
+    in_session(monkeypatch, GROUP)
+    _, in_a_group = make_manager(tmp_path, platform="telegram", session_id="g1")
+    assert provider_mod.SYSTEM_PROMPT_GROUP_SAVES in in_a_group.system_prompt_block()
+    in_session(monkeypatch, DM)
+    _, in_a_dm = make_manager(tmp_path, platform="telegram", session_id="d1")
+    assert provider_mod.SYSTEM_PROMPT_GROUP_SAVES not in in_a_dm.system_prompt_block()
 
 
 def test_system_prompt_carries_the_mcp_servers_instructions(env, platform, tmp_path, monkeypatch):
