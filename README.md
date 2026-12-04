@@ -117,7 +117,7 @@ You need:
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.24.0 @infino-ai/code-context@0.6.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.25.0 @infino-ai/code-context@0.6.0
 ```
 
 This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and SuperGrep at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
