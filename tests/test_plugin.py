@@ -325,14 +325,18 @@ def test_a_gateway_turn_naming_nobody_is_not_put_on_the_owner(env, platform, tmp
 
 
 def test_a_group_chat_is_told_its_saves_are_kept_for_it(env, platform, tmp_path, monkeypatch):
-    # The model otherwise reports a group's note as "saved to team memory",
-    # and refuses notes it wrongly thinks every chat would recall.
+    # The agent otherwise reports a group's note as "saved to team memory",
+    # and refuses notes it wrongly thinks every chat would recall. The tool's
+    # result says so: a gateway builds its system prompt once, with no chat.
     in_session(monkeypatch, GROUP)
     _, in_a_group = make_manager(tmp_path, platform="telegram", session_id="g1")
-    assert provider_mod.SYSTEM_PROMPT_GROUP_SAVES in in_a_group.system_prompt_block()
+    out = json.loads(in_a_group.handle_tool_call("infino_remember", {"content": "retro is on Thursdays"}))
+    assert out["scope"] == "this group chat" and out["note"] == provider_mod.GROUP_SAVE_NOTE
+    assert "team" not in out["scope"]
     in_session(monkeypatch, DM)
     _, in_a_dm = make_manager(tmp_path, platform="telegram", session_id="d1")
-    assert provider_mod.SYSTEM_PROMPT_GROUP_SAVES not in in_a_dm.system_prompt_block()
+    out = json.loads(in_a_dm.handle_tool_call("infino_remember", {"content": "standup is at 9"}))
+    assert "note" not in out
 
 
 def test_system_prompt_carries_the_mcp_servers_instructions(env, platform, tmp_path, monkeypatch):
