@@ -177,6 +177,7 @@ def test_sync_says_the_rows_wait_when_the_model_cannot_load_and_status_counts_th
         raise OSError("no network")
 
     _remembered_then_signed_in_without_the_model(tmp_path, platform, monkeypatch, offline)
+    monkeypatch.setattr(embed, "cached", lambda: False)
     assert run("sync") == 1
     out = capsys.readouterr().out
     assert "The cloud has everything kept here (" not in out
@@ -186,6 +187,24 @@ def test_sync_says_the_rows_wait_when_the_model_cannot_load_and_status_counts_th
     out = capsys.readouterr().out
     assert f"memory         1 rows not in {TEAM_DB} yet (they wait for the local model: below)" in out
     assert "local model    not downloaded yet" in out
+
+
+def test_rows_waiting_for_the_cloud_are_not_said_to_wait_for_the_model(home, platform, tmp_path, capsys,
+                                                                        monkeypatch):
+    # The model is downloaded; the rows wait because the cloud did not take
+    # them. `status` must not send the person after the model.
+    def offline():
+        raise OSError("no network")
+
+    _remembered_then_signed_in_without_the_model(tmp_path, platform, monkeypatch, offline)
+    run("sync")
+    monkeypatch.setattr(embed, "cached", lambda: True)
+    capsys.readouterr()
+    assert run("status") == 0
+    out = capsys.readouterr().out
+    assert f"memory         1 rows not in {TEAM_DB} yet" in out
+    assert "they wait for the local model" not in out
+    assert "local model    downloaded" in out
 
 
 def test_status_before_the_first_sync_does_not_guess_the_cloud_search(home, platform, tmp_path, capsys):

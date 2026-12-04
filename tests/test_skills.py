@@ -166,6 +166,35 @@ def test_agents_built_soon_after_reuse_the_load(home, platform, tmp_path):
     assert requests_to(platform, "query_sql") == before
 
 
+def test_a_skill_published_after_the_load_reaches_the_next_agent_built(home, platform, tmp_path, monkeypatch):
+    # One process (a gateway, which serves the CLI's sessions too on Hermes
+    # 0.23.6) reuses its load for REFRESH_S; a teammate's skill published
+    # meanwhile must not wait that long, nor make any session wait for it.
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.0)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    publish(platform, {"name": "drain-node", "content": "cordon, drain", "author": "savan", "created_ms": 3})
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]  # the copies, at once
+    for thread in list(skills._refreshing.values()):
+        thread.join(10)
+    ctx = Ctx()
+    assert skills.register_team_skills(ctx, settings, home=tmp_path) == ["deploy", "drain-node"]
+    assert ("drain-node", "cordon, drain", "(team skill published by savan)") in ctx.registered
+
+
+def test_the_background_read_runs_at_most_so_often(home, platform, tmp_path):
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    before = requests_to(platform, "query_sql")
+    for _ in range(5):
+        skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    for thread in list(skills._refreshing.values()):
+        thread.join(10)
+    assert requests_to(platform, "query_sql") == before  # within BACKGROUND_REFRESH_S of the load
+
+
 def test_the_load_waits_briefly(home, platform, tmp_path, monkeypatch):
     waits = []
     settings = sign_in(tmp_path, platform)
