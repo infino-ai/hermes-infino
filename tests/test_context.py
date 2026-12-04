@@ -7,6 +7,7 @@ platform's triage pass, goes at the end."""
 from __future__ import annotations
 
 import copy
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -168,6 +169,26 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     rows = InfinoContextEngine()._search("recordApplied", SESSION)
     assert [r["seq"] for r in rows] == [8, 4]  # this session's, in the grader's order
     assert platform.reranked[-1]["rerank"]["question"] == "recordApplied"
+
+
+@pytest.mark.parametrize("triage", [True, False])
+def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypatch, triage):
+    """Each fallback request gets what is left of SEARCH_TIMEOUT_S, not all of it.
+    With the triage pass, the keyword fallback's ranked search would answer only
+    after the time is spent, so the request goes without it; without it, the
+    plain search answers in what is left and still goes in."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+    platform.rerank_supported = triage
+    platform.rerank_delay_s = 0.4  # every ranked search: the vector leg's and the keyword fallback's
+    monkeypatch.setattr(context, "SEARCH_TIMEOUT_S", 0.6)
+    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    start = time.monotonic()
+    out = engine.select_context(messages)
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.75  # two ranked searches in a row take 0.8 s
+    assert ("recordApplied writes the record" in out[-1]["content"]) is not triage
 
 
 def keyword_conversations(platform, database: str, rows: list[dict]) -> None:

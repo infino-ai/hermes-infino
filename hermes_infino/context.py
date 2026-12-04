@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Callable, Optional
 
 from agent.context_compressor import ContextCompressor
@@ -75,7 +76,8 @@ SEARCH_K = 30
 FOUND_ROWS = 5
 FOUND_ROW_CHARS = 4_000
 # A search that has not answered by then is skipped: the request goes with the
-# replaced lines alone. The agent's model call waits on it.
+# replaced lines alone. The agent's model call waits on it. The seconds are the
+# whole search's, its fallbacks (keyword-only, no triage pass) included.
 SEARCH_TIMEOUT_S = 5.0
 FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "tool_name", "tool_args", "tool_result"]
 # Statuses a hybrid search answers when the table cannot be searched by vector
@@ -209,6 +211,15 @@ def select(messages: list[dict[str, Any]], session: str = "",
     return out
 
 
+def _client(s: config.Settings, deadline: float) -> InfinoClient:
+    """A client for the search's next request, which may take what is left
+    of the search's SEARCH_TIMEOUT_S; none is started once it is spent."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError(f"the context search took more than {SEARCH_TIMEOUT_S} s")
+    return InfinoClient(s.api_key, s.url, timeout=left, retries=0)
+
+
 class InfinoContextEngine(ContextCompressor):
     """Hermes's ContextCompressor, whose requests leave older tool output in
     Infino and carry what Infino finds for the current step."""
@@ -239,16 +250,15 @@ class InfinoContextEngine(ContextCompressor):
             database = s.personal_database
         else:
             database = s.team_database
-        client = InfinoClient(s.api_key, s.url, timeout=SEARCH_TIMEOUT_S, retries=0)
-        rows = self._ranked(client, database, query, rank=True)
+        rows = self._ranked(s, database, query, rank=True, deadline=time.monotonic() + SEARCH_TIMEOUT_S)
         return [r for r in rows if r.get("session_id") == session and r.get("role") == "tool" and r.get("tool_result")]
 
-    def _ranked(self, client: InfinoClient, database: str, query: str, rank: bool) -> list[dict]:
+    def _ranked(self, s: config.Settings, database: str, query: str, rank: bool, deadline: float) -> list[dict]:
         question = query if rank else None
         try:
             if not self._keyword_only:
                 try:
-                    return client.hybrid_search(
+                    return _client(s, deadline).hybrid_search(
                         database, tables.CONVERSATIONS, query, text_field="tool_result",
                         vector_field=tables.EMBEDDING_COLUMN, k=SEARCH_K, projection=FOUND_COLUMNS,
                         rerank=question)
@@ -258,11 +268,12 @@ class InfinoContextEngine(ContextCompressor):
                     if e.status not in NO_VECTOR_STATUSES:
                         raise
                     self._keyword_only = True  # conversations without an embedding column
-            return client.bm25_search(database, tables.CONVERSATIONS, query, field="tool_result", k=SEARCH_K,
-                                      projection=FOUND_COLUMNS, rerank=question)
+            return _client(s, deadline).bm25_search(
+                database, tables.CONVERSATIONS, query, field="tool_result", k=SEARCH_K, projection=FOUND_COLUMNS,
+                rerank=question)
         except InfinoError as e:
             if rank and rerank_unavailable(e):  # a deployment without the triage pass: the plain search
-                return self._ranked(client, database, query, rank=False)
+                return self._ranked(s, database, query, rank=False, deadline=deadline)
             raise
 
     def select_context(
