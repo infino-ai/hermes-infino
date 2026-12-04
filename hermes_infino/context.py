@@ -46,6 +46,7 @@ from agent.context_compressor import ContextCompressor
 
 from . import config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
+from .traces import scrub
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,9 @@ ARGS_CHARS = 300
 # many rows the ranked search returns (rows of other sessions are dropped after),
 # how many of this session's rows go into the request, and how much of each.
 QUERY_CHARS = 2_000
+# How far past QUERY_CHARS the step is scrubbed, so the part asked with is
+# scrubbed whole: a secret that straddles the cut goes with what follows.
+SCRUB_MARGIN_CHARS = 4_096
 SEARCH_K = 30
 FOUND_ROWS = 5
 FOUND_ROW_CHARS = 4_000
@@ -122,6 +126,13 @@ def elided(name: str, args: str, chars: int, session: str) -> str:
     )
 
 
+def _query(text: str) -> str:
+    """`text` as the search is asked with it: scrubbed of secrets as the same
+    text is before it is kept in Infino (provider._scrubbed), then cut. The
+    query and its rerank question leave the agent for the platform."""
+    return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS] if text else ""
+
+
 def step_query(messages: list[dict[str, Any]]) -> str:
     """What the agent is doing now: its last message and the calls in it, or
     the last thing it was asked when it has not answered yet."""
@@ -134,9 +145,9 @@ def step_query(messages: list[dict[str, Any]]) -> str:
                 parts.append(f"{fn.get('name', '')} {args if isinstance(args, str) else json.dumps(args)}")
             query = " ".join(p for p in parts if p).strip()
             if query:
-                return query[:QUERY_CHARS]
+                return _query(query)
         if m.get("role") == "user":
-            return _text(m.get("content"))[:QUERY_CHARS]
+            return _query(_text(m.get("content")))
     return ""
 
 

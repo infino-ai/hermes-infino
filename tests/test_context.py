@@ -131,6 +131,29 @@ def test_a_failed_search_leaves_the_replaced_lines_alone():
     assert context.select(request(results=30), SESSION, search) == context.select(request(results=30), SESSION)
 
 
+def test_the_step_is_scrubbed_before_it_is_searched_with():
+    """The query and its rerank question leave for the platform: a secret in the
+    step is masked there as it is in the conversation rows, cut or not."""
+    secret = "sk-ant-api03-" + "A1b2C3d4E5f6G7h8I9j0" * 4
+    asked = []
+
+    def search(query, session):
+        asked.append(query)
+        return []
+
+    called = request(results=30)
+    called[-2]["tool_calls"][0]["function"]["arguments"] = f'{{"command": "export KEY={secret}"}}'
+    told = request(results=30) + [{"role": "user", "content": f"my key is {secret}"}]
+    cut = request(results=30)
+    cut[-2]["tool_calls"][0]["function"]["arguments"] = "x" * (context.QUERY_CHARS - 40) + " " + secret
+    for messages in (called, told, cut):
+        context.select(messages, SESSION, search)
+    assert len(asked) == 3
+    assert not any("A1b2C3d4" in q for q in asked)
+    assert "export KEY=" in asked[0] and asked[1].startswith("my key is ")
+    assert len(asked[2]) <= context.QUERY_CHARS
+
+
 def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     platform.databases.setdefault(TEAM_DB, {})[tables.CONVERSATIONS] = [
         found_row(4, "recordApplied writes the record after the load"),
