@@ -95,8 +95,10 @@ def test_parallel_calls_of_the_current_step_all_go_whole():
 
 
 def test_a_new_ask_leaves_every_result_in_infino():
-    out = context.select(request(results=30) + [{"role": "user", "content": "Now fix it."}], SESSION)
-    assert not any(is_whole(c) for c in tool_contents(out))
+    """The turn ended with the agent's reply, so it has seen every result."""
+    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
+                                      {"role": "user", "content": "Now fix it."}]
+    assert not any(is_whole(c) for c in tool_contents(context.select(messages, SESSION)))
 
 
 def test_a_short_result_stays_whole():
