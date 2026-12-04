@@ -1,27 +1,36 @@
 """The Infino context engine: a long session's requests carry its recent steps
-whole and leave its older tool output in Infino.
+whole, and in place of its older tool output, what Infino finds for the
+current step.
 
 Hermes builds every model request from the session's whole history, so an
 agent that reads files and runs commands for many steps sends every earlier
 result again on each step. Within one turn nothing shortens them: the built-in
 compressor prunes tool output only from turns that have ended, and summarizes
 only near the context limit. This plugin already writes every tool result to
-Infino's `conversations` table as it happens, whole (live.py), and the agent
-reads that table with the Infino tools, so older output does not have to ride
-on every request.
+Infino's `conversations` table as it happens, whole (live.py), so older output
+does not have to ride on every request: Infino can find the part of it the
+agent needs now.
 
 The engine is Hermes's own ContextCompressor (compaction near the context
 limit, unchanged) plus `select_context()`, which Hermes calls before every
-model request. Once a request is large (ELIDE_FROM_CHARS), each tool result
-older than the newest KEEP_RESULTS is replaced, in that request only, by a
-line naming the call and the query that reads its output back from Infino. Hermes's saved history
-is untouched, so a later request can still carry any result whole.
+model request. Once a request is large (ELIDE_FROM_CHARS):
+
+- Each tool result older than the newest KEEP_RESULTS is replaced, in that
+  request only, by a line naming the call and the query that reads it back.
+- The agent's current step (its last message and the calls in it) is searched
+  in the session's `conversations` rows in Infino, the search's pool ranked
+  for that step by the platform's triage pass (the search's `rerank`, as
+  recall's ranked search sends it), and the best of this session's earlier
+  results go at the end of the request.
+
+Hermes's saved history is untouched, so a later request can still carry any
+result whole.
 
 The provider caches the start of each request, and a request whose start
 changes is billed again in full from the change on. So the line between kept
-and replaced moves in steps of ELIDE_STEP results, not one result per request:
-for ELIDE_STEP requests in a row the replaced part is the same, and only the
-new steps are billed in full.
+and replaced moves in steps of ELIDE_STEP results, not one result per
+request, and what Infino found goes on the request's last message, which is
+new on every request anyway.
 
 Selected with `context.engine: infino` in the profile's config.yaml. Without
 that line Hermes keeps its built-in compressor and this module is not used.
@@ -30,11 +39,15 @@ that line Hermes keeps its built-in compressor and this module is not used.
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+import logging
+from typing import Any, Callable, Optional
 
 from agent.context_compressor import ContextCompressor
 
-from . import tables
+from . import config, tables
+from .client import InfinoClient, InfinoError, rerank_unavailable
+
+logger = logging.getLogger(__name__)
 
 ENGINE_NAME = "infino"
 
@@ -47,8 +60,25 @@ KEEP_RESULTS = 12
 ELIDE_STEP = 8
 # A result shorter than this costs less than the line that would replace it.
 MIN_ELIDE_CHARS = 2_000
-# How much of the call's arguments the replacing line repeats.
+# How much of a call's arguments a line repeats.
 ARGS_CHARS = 300
+
+# The search for the current step: how much of the step it is asked with, how
+# many rows the ranked search returns (rows of other sessions are dropped after),
+# how many of this session's rows go into the request, and how much of each.
+QUERY_CHARS = 2_000
+SEARCH_K = 30
+FOUND_ROWS = 5
+FOUND_ROW_CHARS = 4_000
+# A search that has not answered by then is skipped: the request goes with the
+# replaced lines alone. The agent's model call waits on it.
+SEARCH_TIMEOUT_S = 5.0
+FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "tool_name", "tool_args", "tool_result"]
+# Statuses a hybrid search answers when the table cannot be searched by vector
+# (keyword-only conversations): from then on the engine searches by keyword.
+NO_VECTOR_STATUSES = (400, 403)
+
+Search = Callable[[str, str], list[dict]]
 
 
 def _text(content: Any) -> str:
@@ -76,22 +106,64 @@ def _calls(messages: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
     return calls
 
 
+def _short(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n] + "…"
+
+
 def elided(name: str, args: str, chars: int, session: str) -> str:
     """What a replaced result says instead: the call, its size, and how to read it from Infino."""
-    shown = args if len(args) <= ARGS_CHARS else args[:ARGS_CHARS] + "…"
     where = (
         f"Its full result is in Infino; read it with `infino_sql`: {tables.session_sql(tables.sql_string(session))}"
         if session else "This session's messages and tool results are in Infino's `conversations` table."
     )
     return (
-        f"[Output of an earlier call, left out of this request to keep it small: {name or 'tool'}({shown}), "
-        f"{chars:,} characters. {where} Or make the call again.]"
+        f"[Output of an earlier call, left out of this request to keep it small: "
+        f"{name or 'tool'}({_short(args, ARGS_CHARS)}), {chars:,} characters. {where} Or make the call again.]"
     )
 
 
-def select(messages: list[dict[str, Any]], session: str = "") -> Optional[list[dict[str, Any]]]:
-    """The request to send instead of `messages`, or None to send it as it is;
-    `session` is the Hermes session the request belongs to."""
+def step_query(messages: list[dict[str, Any]]) -> str:
+    """What the agent is doing now: its last message and the calls in it, or
+    the last thing it was asked when it has not answered yet."""
+    for m in reversed(messages):
+        if m.get("role") == "assistant":
+            parts = [_text(m.get("content"))]
+            for call in m.get("tool_calls") or ():
+                fn = (call or {}).get("function") or {}
+                args = fn.get("arguments", "")
+                parts.append(f"{fn.get('name', '')} {args if isinstance(args, str) else json.dumps(args)}")
+            query = " ".join(p for p in parts if p).strip()
+            if query:
+                return query[:QUERY_CHARS]
+        if m.get("role") == "user":
+            return _text(m.get("content"))[:QUERY_CHARS]
+    return ""
+
+
+def found_block(rows: list[dict]) -> str:
+    """The earlier results Infino found for this step, as the request carries them."""
+    out = ["[Found in Infino for this step: earlier results from this session, ranked for what you are doing now.]"]
+    for r in rows:
+        chunk = r.get(tables.CHUNK) or 0
+        head = f"{r.get('tool_name') or 'tool'} (message {r.get('seq')}{f', part {chunk + 1}' if chunk else ''})"
+        out.append(f"--- {head}\n{_short(str(r.get('tool_result') or ''), FOUND_ROW_CHARS)}")
+    return "\n".join(out)
+
+
+def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:
+    """`message` with `text` after its own."""
+    content = message.get("content")
+    if isinstance(content, list):
+        return {**message, "content": [*content, {"type": "text", "text": text}]}
+    return {**message, "content": f"{_text(content)}\n\n{text}"}
+
+
+def select(messages: list[dict[str, Any]], session: str = "",
+           search: Optional[Search] = None) -> Optional[list[dict[str, Any]]]:
+    """The request to send instead of `messages`, or None to send it as it is.
+    `session` is the Hermes session the request belongs to; `search(query,
+    session)` returns this session's earlier tool results for the query, best
+    first (None: nothing is searched)."""
     if sum(len(_text(m.get("content"))) for m in messages) < ELIDE_FROM_CHARS:
         return None
     results = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
@@ -100,7 +172,7 @@ def select(messages: list[dict[str, Any]], session: str = "") -> Optional[list[d
         return None
     calls = _calls(messages)
     out = list(messages)
-    changed = False
+    replaced = False
     for i in results[: older - older % ELIDE_STEP]:
         m = out[i]
         chars = len(_text(m.get("content")))
@@ -108,25 +180,75 @@ def select(messages: list[dict[str, Any]], session: str = "") -> Optional[list[d
             continue
         name, args = calls.get(str(m.get("tool_call_id", "")), ("", ""))
         out[i] = {**m, "content": elided(name, args, chars, session)}
-        changed = True
-    return out if changed else None
+        replaced = True
+    if not replaced:
+        return None
+    if search is not None and session and out[-1].get("role") in ("tool", "user"):
+        query = step_query(messages)
+        whole = [_text(m.get("content")) for m in out if m.get("role") == "tool"]
+        try:
+            rows = search(query, session) if query else []
+        except Exception as e:  # a failed search costs the request its found rows, nothing more
+            logger.info("infino: the context search failed (%s); sending the request without it", e)
+            rows = []
+        # A result the request still carries whole is not repeated.
+        rows = [r for r in rows if not any(str(r.get("tool_result") or "")[:200] in w for w in whole)][:FOUND_ROWS]
+        if rows:
+            out[-1] = _with_text(out[-1], found_block(rows))
+    return out
 
 
 class InfinoContextEngine(ContextCompressor):
-    """Hermes's ContextCompressor, whose requests leave older tool output in Infino."""
+    """Hermes's ContextCompressor, whose requests leave older tool output in
+    Infino and carry what Infino finds for the current step."""
 
     def __init__(self) -> None:
         # Hermes sets the model, its context length and the provider with
         # update_model() once it has chosen this engine.
         super().__init__(model="", quiet_mode=True)
+        self._keyword_only = False
 
     @property
     def name(self) -> str:
         return ENGINE_NAME
+
+    def _search(self, query: str, session: str) -> list[dict]:
+        """This session's tool results in Infino for `query`: the search's pool
+        ranked for it by the platform's triage pass, best first. Nothing when
+        the profile is not signed in (the local database only)."""
+        s = config.load()
+        if not s.signed_in:
+            return []
+        database = s.personal_database if s.personal_profile and s.personal_database else s.team_database
+        client = InfinoClient(s.api_key, s.url, timeout=SEARCH_TIMEOUT_S, retries=0)
+        rows = self._ranked(client, database, query, rank=True)
+        return [r for r in rows if r.get("session_id") == session and r.get("role") == "tool" and r.get("tool_result")]
+
+    def _ranked(self, client: InfinoClient, database: str, query: str, rank: bool) -> list[dict]:
+        question = query if rank else None
+        try:
+            if not self._keyword_only:
+                try:
+                    return client.hybrid_search(
+                        database, tables.CONVERSATIONS, query, text_field="tool_result",
+                        vector_field=tables.EMBEDDING_COLUMN, k=SEARCH_K, projection=FOUND_COLUMNS,
+                        rerank=question)
+                except InfinoError as e:
+                    if rank and rerank_unavailable(e):
+                        raise
+                    if e.status not in NO_VECTOR_STATUSES:
+                        raise
+                    self._keyword_only = True  # conversations without an embedding column
+            return client.bm25_search(database, tables.CONVERSATIONS, query, field="tool_result", k=SEARCH_K,
+                                      projection=FOUND_COLUMNS, rerank=question)
+        except InfinoError as e:
+            if rank and rerank_unavailable(e):  # a deployment without the triage pass: the plain search
+                return self._ranked(client, database, query, rank=False)
+            raise
 
     def select_context(
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
         # ContextCompressor.bind_session_state keeps the session Hermes runs it in.
-        return select(request_messages, getattr(self, "_session_id", "") or "")
+        return select(request_messages, getattr(self, "_session_id", "") or "", self._search)

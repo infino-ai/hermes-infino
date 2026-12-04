@@ -1,6 +1,8 @@
 """The Infino context engine against Hermes's own engine loading and request
-selection: older tool output leaves a large request, the newest stays whole,
-and the replaced part moves in steps so the request's start stays the same."""
+selection, and a fake platform: older tool output leaves a large request, the
+newest stays whole, the replaced part moves in steps so the request's start
+stays the same, and what Infino finds for the current step, ranked by the
+platform's triage pass, goes at the end."""
 
 from __future__ import annotations
 
@@ -12,7 +14,9 @@ from plugins.context_engine import _EngineCollector
 
 import hermes_infino
 from hermes_infino import context, tables
-from hermes_infino.context import ELIDE_STEP, KEEP_RESULTS, MIN_ELIDE_CHARS, InfinoContextEngine
+from hermes_infino.context import ELIDE_STEP, FOUND_ROWS, KEEP_RESULTS, MIN_ELIDE_CHARS, InfinoContextEngine
+
+from .helpers import TEAM_DB
 
 SESSION = "20261204_221500_abc123"
 RESULT_CHARS = 30_000  # one file read: 30 results pass ELIDE_FROM_CHARS
@@ -94,7 +98,54 @@ def test_hermes_loads_the_engine_from_the_plugin_directory():
     assert collector.engine.name == "infino"
 
 
-def test_hermes_sends_what_the_engine_selects():
+def found_row(seq: int, result: str, session: str = SESSION) -> dict:
+    return {"session_id": session, "seq": seq, "chunk": 0, "role": "tool", "tool_name": "read_file",
+            "tool_args": "", "tool_result": result}
+
+
+def test_what_infino_finds_for_the_step_goes_at_the_end():
+    messages = request(results=30)
+    asked = []
+
+    def search(query, session):
+        asked.append((query, session))
+        return [found_row(4, "export function recordApplied() {}"),
+                found_row(5, messages[-1]["content"]),  # still whole in the request: not repeated
+                *[found_row(10 + i, f"older result {i}") for i in range(FOUND_ROWS + 2)]]
+
+    out = context.select(messages, SESSION, search)
+    # Asked with the agent's current step: its last call.
+    assert asked == [('read_file {"path": "src/file29.ts"}', SESSION)]
+    last = out[-1]["content"]
+    assert last.startswith(messages[-1]["content"])  # the newest result, whole, then what was found
+    assert "[Found in Infino for this step" in last
+    assert "export function recordApplied() {}" in last
+    assert last.count("--- read_file") == FOUND_ROWS
+    assert out[:-1] == context.select(messages, SESSION)[:-1]  # everything before it as without a search
+
+
+def test_a_failed_search_leaves_the_replaced_lines_alone():
+    def search(query, session):
+        raise TimeoutError("no answer")
+
+    assert context.select(request(results=30), SESSION, search) == context.select(request(results=30), SESSION)
+
+
+def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
+    platform.databases.setdefault(TEAM_DB, {})[tables.CONVERSATIONS] = [
+        found_row(4, "recordApplied writes the record after the load"),
+        found_row(6, "recordApplied in another session", session="another-session"),
+        found_row(8, "recordApplied marks paths unapplied first"),
+    ]
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = tables.keyword_only(tables.CONVERSATIONS_SCHEMA)
+    platform.rerank_supported = True
+    platform.grade = lambda question, row: float(row["seq"])  # the triage pass prefers later messages
+    rows = InfinoContextEngine()._search("recordApplied", SESSION)
+    assert [r["seq"] for r in rows] == [8, 4]  # this session's, in the grader's order
+    assert platform.reranked[-1]["rerank"]["question"] == "recordApplied"
+
+
+def test_hermes_sends_what_the_engine_selects(home):
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=200_000)
     engine.bind_session_state(session_id=SESSION)
