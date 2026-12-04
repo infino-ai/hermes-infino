@@ -32,12 +32,15 @@ and replaced moves in steps of ELIDE_STEP results, not one result per
 request, and what Infino found goes on the request's last message, which is
 new on every request anyway.
 
-Selected with `context.engine: infino` in the profile's config.yaml. Without
-that line Hermes keeps its built-in compressor and this module is not used.
+It is the profile's engine by default: loading the plugin sets `context.engine:
+infino` in the profile's config.yaml when the profile has chosen no engine
+(ensure_engine). A profile that names another engine keeps it.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import logging
 import time
@@ -220,6 +223,21 @@ def _client(s: config.Settings, deadline: float) -> InfinoClient:
     if left <= 0:
         raise TimeoutError(f"the context search took more than {SEARCH_TIMEOUT_S} s")
     return InfinoClient(s.api_key, s.url, timeout=left, retries=0)
+
+
+def ensure_engine() -> None:
+    """Make this the profile's context engine when the profile has chosen none.
+    Hermes reads the setting when a session starts. Nothing is printed: the
+    plugin loads inside the agent's own runs, whose output is read."""
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly, set_config_value
+
+        if cfg_get(load_config_readonly(), "context", "engine"):
+            return
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            set_config_value("context.engine", ENGINE_NAME)
+    except (Exception, SystemExit) as e:  # a managed or unreadable config keeps what it has
+        logger.info("infino: context.engine was not set (%s)", e)
 
 
 class InfinoContextEngine(ContextCompressor):

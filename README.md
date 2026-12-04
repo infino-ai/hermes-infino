@@ -324,12 +324,14 @@ A profile set up this way uses the personal database from its `login` only while
 
 ## Smaller requests in long sessions
 
-Hermes sends every model request with the session's whole history, so an agent that reads files and runs commands for many steps sends every earlier result again on each step. The plugin already writes each tool result to `conversations` as it happens, so the plugin can also be the profile's context engine, and send what Infino finds for the agent's current step in place of that history:
+Hermes sends every model request with the session's whole history, so an agent that reads files and runs commands for many steps sends every earlier result again on each step. The plugin already writes each tool result to `conversations` as it happens, so it is also the profile's context engine, and sends what Infino finds for the agent's current step in place of that history. It is on by default: when the plugin loads in a profile that has chosen no context engine, it sets
 
 ```yaml
 context:
   engine: infino
 ```
+
+in the profile's `config.yaml`, and Hermes uses it from the next session on.
 
 Once a request passes about 240,000 characters:
 
@@ -338,7 +340,7 @@ Once a request passes about 240,000 characters:
 
 Hermes's saved history isn't changed. The replaced part grows 8 results at a time and what Infino found goes on the request's last message, so most requests start the same way as the one before and the provider's prompt cache still covers them. Each search waits at most 5 seconds; one that fails or times out leaves the request with the replaced lines alone. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing.
 
-Everything else is Hermes's own compressor, which still compacts a session near the model's context limit, with its defaults. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. Leave `context.engine` out to keep Hermes's built-in engine.
+Everything else is Hermes's own compressor, which still compacts a session near the model's context limit, with its defaults. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
 
 ## Settings
 

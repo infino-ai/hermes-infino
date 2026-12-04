@@ -5,9 +5,10 @@ selected with `memory.provider: infino`). Besides the provider, it registers the
 trace hooks, which run while the provider is active, and the team's shared
 skills.
 
-It is also a context engine (`context.engine: infino`, context.py): Hermes's
-compressor, whose requests leave older tool output in Infino. For that Hermes
-loads this same directory again, with a context that collects only the engine.
+It is also the profile's context engine (`context.engine: infino`, context.py,
+set on load when the profile has chosen none): Hermes's compressor, whose
+requests leave older tool output in Infino. For that Hermes loads this same
+directory again, with a context that collects only the engine.
 """
 
 
@@ -20,6 +21,7 @@ def register(ctx) -> None:
         ctx.register_context_engine(InfinoContextEngine())
         return
 
+    from .context import ensure_engine
     from .provider import InfinoMemoryProvider
     from .skills import register_team_skills
     from .live import register_hooks as register_live_hooks
@@ -29,3 +31,4 @@ def register(ctx) -> None:
     register_hooks(ctx)
     register_live_hooks(ctx)
     register_team_skills(ctx)
+    ensure_engine()  # the context engine is on unless the profile chose another

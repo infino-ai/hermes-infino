@@ -278,3 +278,13 @@ def test_hermes_sends_what_the_engine_selects(home):
     assert out is not messages
     assert out == context.select(messages, SESSION)
     assert history == messages[1:]  # Hermes's saved history is untouched
+
+
+def test_the_engine_is_on_by_default_and_a_chosen_one_stays(home, tmp_path):
+    from hermes_cli.config import load_config_readonly
+
+    context.ensure_engine()  # a profile that has chosen no engine
+    assert load_config_readonly()["context"]["engine"] == "infino"
+    (tmp_path / "config.yaml").write_text("context:\n  engine: compressor\n")
+    context.ensure_engine()  # one that chose Hermes's built-in engine keeps it
+    assert load_config_readonly()["context"]["engine"] == "compressor"
