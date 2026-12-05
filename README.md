@@ -28,7 +28,7 @@ Each forget writes the ids of the rows it deletes, and nothing else of them, to 
 - `forgotten` lives in the same database as the rows. A database dropped and made again loses both, and every machine pushes all its rows again, forgotten ones included.
 - Where the cloud refuses to create `forgotten` (a key that may not create tables), forgets still delete, without that record.
 
-**`conversations`** logs every message of every session a person has with the agent, and who sent it. Tool calls and tool results have their own columns, kept whole (up to a million characters a cell, a bound only against a pathological value). A message stays in the log even after context compression or `/undo` removes it from the session. Secrets are masked, in what a person types as in what tools return, the same way as in `traces`. Scheduled jobs and subagents add no conversation rows; their model and tool calls are in `traces`.
+**`conversations`** logs every message of every session a person has with the agent, and who sent it. Tool calls and tool results have their own columns, kept whole, and each tool result names the call it answers (`tool_call_id`) (up to a million characters a cell, a bound only against a pathological value). A message stays in the log even after context compression or `/undo` removes it from the session. Secrets are masked, in what a person types as in what tools return, the same way as in `traces`. Scheduled jobs and subagents add no conversation rows; their model and tool calls are in `traces`.
 
 **`traces`** records every model call (model, provider, tokens, time) and every tool call (name, arguments, result, status, time). Secrets are masked the same way Hermes masks them for any memory plugin.
 
@@ -333,15 +333,15 @@ context:
 
 in the profile's `config.yaml`, and Hermes uses it from the next session on.
 
-Once a request passes about 240,000 characters, Infino's ranking for the agent's current step (its last message and the calls in it) decides which earlier tool results the request carries. The search is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session's tool results in the same statement, so it ranks only this session's rows, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). Then:
+Once a request passes about 240,000 characters, every request asks Infino for the agent's current step (its last message and the calls in it) and carries what Infino returns. The question is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session's tool results in the same statement, so it ranks only this session's rows, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). Then, in that request only:
 
-- The current step's results (the ones the agent hasn't seen yet) and results under 2,000 characters stay whole.
-- Earlier results the search ranks stay whole, where they were, best first while the request stays within about 240,000 characters.
-- Every other earlier result is replaced, in that request only, by a line naming the call and the `infino_sql` query that reads its output back.
+- Each earlier tool result Infino returned rows for is replaced by those rows, next to the call that produced it: for a long result, the chunks Infino ranked, in their order in the result. Best first, while the request stays within about 240,000 characters.
+- Every other earlier result Infino holds is replaced by a line naming the call and the `infino_sql` query that reads its output back.
+- The current step's results (the ones the agent hasn't seen yet), results under 2,000 characters, and results Infino doesn't hold yet stay as they are.
 
-Nothing is added to the request and nothing stays for being recent. Hermes's saved history isn't changed, so a later request carries a result whole again when the search ranks it for that step. Each search waits at most 5 seconds; one that fails or times out leaves the request as Hermes built it. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing, and its requests go as Hermes built them.
+Each tool result is stored with the id of the call it answers (`tool_call_id`), which is how Infino's rows go back next to their calls. Nothing stays for being recent. Hermes's saved history isn't changed. Each search waits at most 5 seconds; one that fails or times out leaves the request as Hermes built it. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing, and its requests go as Hermes built them.
 
-If a session still nears the model's context limit, the engine compacts it with no model call: it makes the same choice in the saved history, ranked for the current step, and if that isn't enough, leaves the oldest steps in Infino too, with a line on the last ask saying where they are. The system prompt, the last ask and the current step always stay. When Hermes moves a compacted session to a new id, the search still finds the results from before. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
+If a session still nears the model's context limit, the engine compacts it with no model call: it makes the same replacement in the saved history, with what Infino returns for the current step, and if that isn't enough, leaves the oldest steps in Infino too, with a line on the last ask saying where they are. The system prompt, the last ask and the current step always stay. When Hermes moves a compacted session to a new id, the search still finds the results from before. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
 
 ## Settings
 

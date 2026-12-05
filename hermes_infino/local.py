@@ -318,7 +318,8 @@ class LocalStore:
         filtered = f" WHERE {where}" if where else ""
         keyword = db.query_sql(
             f"SELECT {select} FROM bm25_search('{tables.MEMORY}', '{tables.MEMORY_TEXT_COLUMN}', "
-            f"{tables.sql_string(query)}, {int(k * FUSION_DEPTH)}){filtered} ORDER BY score DESC").to_pylist()
+            f"{tables.sql_string(query.replace(chr(34), ' '))}, {int(k * FUSION_DEPTH)}){filtered} "
+            "ORDER BY score DESC").to_pylist()
         model = embed.ready()
         if model is None or not self.has_vectors():
             return keyword[:k]

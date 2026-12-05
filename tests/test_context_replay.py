@@ -4,8 +4,8 @@ Hermes would send it, checked for what Hermes and the providers rely on:
 - every request keeps Hermes's messages, roles and order, and each tool result
   its call id, so each call still has its result;
 - the prompt, the task and every assistant message go unchanged; the current
-  step's results and those Infino ranks go whole; only other older results
-  are replaced, and only in the request; nothing is added;
+  step's results go whole; each older result is replaced, in the request only,
+  by what Infino returned for it or by a line; nothing is added;
 - each request starts as the one before did, so the provider's cache holds;
 - Hermes's own converters turn every request into a valid Anthropic and
   Responses request: each tool_use / function_call keeps its result.
@@ -54,10 +54,14 @@ def session(steps: int) -> list[dict]:
     return messages
 
 
-def found(query: str, session_id: str) -> list[dict]:
-    """Infino's ranking for each step: one earlier result, step 4's file read."""
-    return [{"session_id": session_id, "seq": 9, "chunk": 0, "role": "tool", "tool_name": "read_file",
-             "tool_args": "", "tool_result": "4.0:" + "x" * SIZES[4]}]
+RANKED = "export function recordApplied() {}"
+
+
+def found(query: str, session_id: str) -> context.Found:
+    """Infino's answer for each step: it holds every result and ranks step 4's file read."""
+    held = frozenset(call_id(step, k) for step in range(STEPS) for k in range(2))
+    return context.Found([{"session_id": session_id, "seq": 9, "chunk": 0, "role": "tool", "tool_name": "read_file",
+                           "tool_args": "", "tool_result": RANKED, "tool_call_id": call_id(4, 0)}], held)
 
 
 def replay() -> list[tuple[list[dict], list[dict]]]:
@@ -96,10 +100,14 @@ def test_every_request_keeps_hermes_messages_roles_and_call_ids():
     assert selected > STEPS // 2  # most of a long turn is selected
 
 
-def test_what_infino_ranks_stays_whole():
+def test_what_infino_returns_takes_its_results_place():
+    replaced = 0
     for built, sent in replay():
-        ranked = [i for i, m in enumerate(built) if text(m) == found("", SESSION)[0]["tool_result"]]
-        assert all(text(sent[i]) == text(built[i]) for i in ranked)
+        for b, s in zip(built, sent):
+            if b.get("tool_call_id") == call_id(4, 0) and s is not b:
+                assert text(s).startswith(context.RANKED_MARK) and text(s).endswith("\n" + RANKED)
+                replaced += 1
+    assert replaced
 
 
 def test_each_request_starts_as_the_one_before_did():

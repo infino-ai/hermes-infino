@@ -131,8 +131,10 @@ def search_sql(table: str, query: str, k: int, projection: list[str], where: str
     """One statement that ranks `table`'s rows for `query` within `where`:
     `hybrid_search` over the memory text and `vector_field` (the question
     embedded by the service in its `{{q:"..."}}` placeholder, or `vector`,
-    embedded here), or with no `vector_field`, `bm25_search`."""
-    terms = tables.sql_string(query)
+    embedded here), or with no `vector_field`, `bm25_search`. The terms hold
+    no double quote: a quoted part of them is a phrase, which a `content`
+    index without token positions refuses, and the whole search with it."""
+    terms = tables.sql_string(query.replace('"', " "))
     text = tables.MEMORY_TEXT_COLUMN
     if vector_field is None:
         relation = f"bm25_search('{table}', '{text}', {terms}, {k})"

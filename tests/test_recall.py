@@ -424,3 +424,11 @@ def test_recall_ranks_only_what_the_chat_may_see(team_local, cloud, platform):
                             recall.visible_sql(GROUP, ("Dana",)), vector_field=tables.EMBEDDING_COLUMN)
     assert f"WHERE coalesce({tables.CHAT}, '') IN ('', '{GROUP.key}') AND author IN ('Dana')" in sql
     assert "{{q:\"deploys\"}}" in sql
+
+
+def test_a_quoted_question_is_searched_without_its_phrase():
+    """A phrase in the terms is refused by a `content` index without token
+    positions, and the whole recall with it."""
+    sql = recall.search_sql(tables.MEMORY, 'what did "deploy freeze" mean', recall.RECALL_K, recall.PROJECTION)
+    terms = sql.split("bm25_search(")[1].split(",")[2]
+    assert '"' not in terms and "deploy freeze" in terms
