@@ -24,7 +24,8 @@ Once a request is large (ELIDE_FROM_CHARS):
   results go at the end of the request.
 
 Hermes's saved history is untouched, so a later request can still carry any
-result whole.
+result whole. Once `compress()` has left part of the saved history in Infino,
+a request of any size is searched: it no longer carries what was left out.
 
 On a gateway the provider writes a turn whole when it ends (provider.py,
 `live_message`), so until then the running turn is in Infino nowhere: from its
@@ -102,6 +103,12 @@ NO_VECTOR_STATUSES = (400, 403)
 # `api_content`; agent/conversation_loop.py). It carries on the running turn.
 CORRECTION_MARK = "[Context from the interrupted assistant response]"
 
+# How a result left in Infino begins, and what the line on the last ask says
+# when compress() leaves steps there too: in a saved history, that it was
+# compacted (_compacted).
+ELIDED_MARK = "[Output of an earlier call, left out of this request to keep it small: "
+LEFT_OUT_MARK = "earlier messages of this session were left in Infino to keep the session within the model's context"
+
 Search = Callable[[str, str], list[dict]]
 
 
@@ -143,8 +150,7 @@ def elided(name: str, args: str, chars: int, session: str) -> str:
     """What a replaced result says instead: the call, its size, and how to read it from Infino."""
     where = f"Its full result is in Infino; {_where(session)}."
     return (
-        f"[Output of an earlier call, left out of this request to keep it small: "
-        f"{name or 'tool'}({_short(args, ARGS_CHARS)}), {chars:,} characters. {where} Or make the call again.]"
+        f"{ELIDED_MARK}{name or 'tool'}({_short(args, ARGS_CHARS)}), {chars:,} characters. {where} Or make the call again.]"
     )
 
 
@@ -220,6 +226,14 @@ def _held(messages: list[dict[str, Any]], gateway: bool) -> int:
     return _turn_start(messages) if gateway else len(messages)
 
 
+def _compacted(messages: list[dict[str, Any]]) -> bool:
+    """Whether compress() has left part of this history in Infino: a result
+    replaced by its line, or steps left out with a line on the ask."""
+    return any((m.get("role") == "tool" and _text(m.get("content")).startswith(ELIDED_MARK))
+               or (m.get("role") == "user" and LEFT_OUT_MARK in _text(m.get("content")))
+               for m in messages)
+
+
 def _replace_results(messages: list[dict[str, Any]], session: str,
                      held: int) -> tuple[list[dict[str, Any]], bool]:
     """`messages` with every tool result before the current step and among
@@ -245,11 +259,14 @@ def select(messages: list[dict[str, Any]], session: str = "",
     `session` is the Hermes session the request belongs to; `search(query,
     session)` returns this session's earlier tool results for the query, best
     first (None: nothing is searched); `gateway`, whether the session is on a
-    gateway, where the running turn is not in Infino yet (_held)."""
-    if _chars(messages) < ELIDE_FROM_CHARS:
-        return None
-    out, replaced = _replace_results(messages, session, _held(messages, gateway))
-    if not replaced:
+    gateway, where the running turn is not in Infino yet (_held). A history
+    compress() compacted is searched however small it is now: what it left in
+    Infino is in the request nowhere else."""
+    if _chars(messages) >= ELIDE_FROM_CHARS:
+        out, replaced = _replace_results(messages, session, _held(messages, gateway))
+    else:
+        out, replaced = list(messages), False
+    if not replaced and not _compacted(messages):
         return None
     if search is not None and session and out[-1].get("role") in ("tool", "user"):
         query = step_query(messages)
@@ -265,7 +282,8 @@ def select(messages: list[dict[str, Any]], session: str = "",
         rows = [r for r in rows if not any(str(r.get("tool_result") or "") in w for w in whole)][:FOUND_ROWS]
         if rows:
             out[-1] = _with_text(out[-1], found_block(rows))
-    return out
+            return out
+    return out if replaced else None
 
 
 def _steps(messages: list[dict[str, Any]], start: int) -> list[tuple[int, int]]:
@@ -306,8 +324,7 @@ def fit(messages: list[dict[str, Any]], session: str, budget_chars: int,
         return out
     kept = [m for i, m in enumerate(out) if i not in drop]
     if ask is not None:
-        note = (f"[{len(drop)} earlier messages of this session were left in Infino to keep the session within "
-                f"the model's context; {_where(session)}.]")
+        note = f"[{len(drop)} {LEFT_OUT_MARK}; {_where(session)}.]"
         at = ask - sum(1 for i in drop if i < ask)
         kept[at] = _with_text(kept[at], note)
     return kept

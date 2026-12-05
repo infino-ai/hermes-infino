@@ -399,6 +399,47 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
 
 
+@pytest.mark.parametrize("chars, budget", [(RESULT_CHARS, 1_000_000), (1_000, 10_000)],
+                         ids=["results replaced", "steps left out"])
+def test_a_compacted_history_is_searched_however_small(chars, budget):
+    """What compaction left in Infino is in the request nowhere else, so the
+    next request is searched though it is too small to replace anything."""
+    compacted = context.fit(request(results=30, chars=chars), SESSION, budget_chars=budget)
+    replaced = any(c.startswith(context.ELIDED_MARK) for c in tool_contents(compacted))
+    assert replaced is (chars == RESULT_CHARS) and (len(compacted) < 62) is (chars != RESULT_CHARS)
+    compacted.append({"role": "user", "content": "Where is recordApplied?"})
+    assert context._chars(compacted) < context.ELIDE_FROM_CHARS
+    asked = []
+
+    def search(query, session):
+        asked.append((query, session))
+        return [found_row(4, "export function recordApplied() {}")]
+
+    out = context.select(compacted, SESSION, search)
+    assert asked == [("Where is recordApplied?", SESSION)]
+    assert out[:-1] == compacted[:-1]
+    assert out[-1]["content"].startswith("Where is recordApplied?")
+    assert "export function recordApplied() {}" in out[-1]["content"]
+    # Nothing found: the request goes as built.
+    assert context.select(compacted, SESSION, lambda query, session: []) is None
+    # A small history never compacted is not searched.
+    small = request(results=3) + [{"role": "user", "content": "Where is recordApplied?"}]
+    assert context.select(small, SESSION, search) is None and len(asked) == 1
+
+
+def test_the_engine_searches_after_its_compaction(env, platform):
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=200_000)
+    engine.bind_session_state(session_id=SESSION)
+    compacted = engine.compress(request(results=30))
+    compacted.append({"role": "user", "content": "Where is recordApplied?"})
+    assert context._chars(compacted) < context.ELIDE_FROM_CHARS
+    out = engine.select_context(compacted)
+    assert "recordApplied writes the record after the load" in out[-1]["content"]
+    assert searched(platform) == {TEAM_DB}
+
+
 def test_a_session_within_the_threshold_is_not_compacted():
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=200_000)
