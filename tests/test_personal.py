@@ -4,6 +4,7 @@ traces out of the team's database; everything else still goes there."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from contextlib import contextmanager
@@ -15,7 +16,10 @@ from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.jobs import create_job, get_job, use_cron_store
 from cron.scheduler_delivery import bot_chat_message
 from gateway.session_context import reset_session_vars, set_session_vars
-from tools.delegate_tool_routes import delegated_profile_scope
+try:
+    from tools.delegate_tool_routes import delegated_profile_scope
+except ImportError:  # Hermes 0.23.6 moved it
+    from agent.subagents.routes import delegated_profile_scope
 
 from hermes_infino import backend, config, privacy, tables
 from hermes_infino.local import PERSONAL_DB_DIR, LocalStore
@@ -272,14 +276,19 @@ def hermes_room_turn(tmp_path, job: dict, output: str) -> str:
     discussion = pytest.importorskip("gateway.hosted_room_discussion")
     members = [{"member_id": "member-helper", "profile": "helper", "handle": "helper"},
                {"member_id": "member-planner", "profile": "planner", "handle": "planner"}]
-    db = tmp_path / "rooms.db"
+    if "placement" in inspect.signature(hosted_rooms.create_room).parameters:
+        # Hermes 0.23.6 keeps rooms in its persistence store, per placement.
+        from persistence_assembly import open_persistence, profile_scope
+        db, where = open_persistence(profile_scope(home=tmp_path)), {"placement": "profile"}
+    else:
+        db, where = tmp_path / "rooms.db", {}
     hosted_rooms.create_room(db, room_id="room-family", name="Family", members=members,
-                             authority_gateway_id=hosted_rooms.local_authority_gateway_id(), now=1)
+                             authority_gateway_id=hosted_rooms.local_authority_gateway_id(), now=1, **where)
     room_context.post_scheduled_message(db, room_id="room-family", job_id=job["id"], job_name=job["name"],
-                                        run_key="run-1", text=f"@helper {output}")
-    room = hosted_rooms.room_state(db, room_id="room-family")
+                                        run_key="run-1", text=f"@helper {output}", **where)
+    room = hosted_rooms.room_state(db, room_id="room-family", **where)
     room["members"] = members
-    events = hosted_rooms.read_events(db, room_id="room-family", limit=hosted_rooms.MAX_LOG_LIMIT)["events"]
+    events = hosted_rooms.read_events(db, room_id="room-family", limit=hosted_rooms.MAX_LOG_LIMIT, **where)["events"]
     task = discussion.plan_next_task(room, events, local_profiles=("helper", "planner")).task
     return task.payload["prompt"]
 
