@@ -393,10 +393,24 @@ def test_no_choice_makes_nothing(home, platform, tmp_path, terminal, capsys):
     assert config.read_credentials(tmp_path) == {} and platform.requests == []
 
 
-def test_a_new_account_is_made_only_when_chosen_and_its_link_followed(home, platform, tmp_path, terminal, capsys):
-    terminal("2", "y", EMAIL, "")
-    platform.add_account(EMAIL, PASSWORD)  # the password the person chose at the mailed link
+def test_a_new_account_is_made_only_when_chosen_and_its_link_followed(home, platform, tmp_path, terminal, capsys,
+                                                                      monkeypatch):
+    answers = ["2", "y", EMAIL]
+    linked = []
+
+    def person(question):
+        if question.startswith("Press Enter"):
+            # Nothing signs in before the person has chosen a password at the mailed link.
+            assert platform.sessions == {} and platform.wrong_passwords == 0
+            platform.add_account(EMAIL, PASSWORD)
+            linked.append(question)
+            return ""
+        return answers.pop(0) if answers else ""
+
+    terminal()
+    monkeypatch.setattr("builtins.input", person)
     assert run("login", "--url", platform.url, "--team-database", TEAM_DB) == 0
+    assert len(linked) == 1 and platform.wrong_passwords == 0
     assert platform.signups == [EMAIL]
     assert f"sent a link to {EMAIL}" in capsys.readouterr().out
     assert config.read_credentials(tmp_path)["api_key"].startswith("inf_")
