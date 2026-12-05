@@ -41,7 +41,8 @@ ask on, nothing of it is replaced or left out, by either hook.
 model's context, makes no model call: it does what `select_context()` does to
 the saved history, within FIT_TO_THRESHOLD of Hermes's threshold, and if that
 is not enough, leaves the oldest steps in Infino too, with a line saying where
-they are.
+they are. It leaves there only what Infino is known to hold: with no answer
+from Infino, the history stays as it is.
 
 It is the profile's engine by default: loading the plugin sets `context.engine:
 infino` in the profile's config.yaml when the profile has chosen no engine
@@ -282,13 +283,14 @@ def _context(messages: list[dict[str, Any]], session: str, held: int, found: Fou
     while the request stays within `budget` as `size` measures it (characters,
     or Hermes's tokens); every other becomes a line saying where it is. Whether
     any was replaced. The current step's results, short results, and those
-    Infino does not hold (after the first `held`, or not among `found.held`)
-    stay as they are."""
+    Infino is not known to hold (after the first `held`, or not among
+    `found.held`; with `found.held` None, every one) stay as they are."""
     calls = _calls(messages)
     ranked = from_infino(found.rows)
+    known = found.held or frozenset()
     earlier = [i for i, m in enumerate(messages[: min(_current(messages), held)])
                if m.get("role") == "tool" and len(_text(m.get("content"))) >= MIN_ELIDE_CHARS
-               and (found.held is None or str(m.get("tool_call_id", "")) in found.held)]
+               and str(m.get("tool_call_id", "")) in known]
     out = list(messages)
     for i in earlier:
         name, args = calls.get(str(messages[i].get("tool_call_id", "")), ("", ""))
@@ -342,13 +344,17 @@ def fit(messages: list[dict[str, Any]], session: str, budget_tokens: int,
         gateway: bool = False, found: Optional[Found] = None) -> list[dict[str, Any]]:
     """`messages` with no model call, in `budget_tokens` (as Hermes estimates
     them, _tokens) where it can be: the results before the current step
-    replaced by what Infino returned for the step (`found`; with none, every
-    one left in Infino), then, while that is not enough, the oldest steps too. The system prompt, the last thing the agent
-    was asked and its current step always stay, and on a `gateway` all of the
-    running turn, which is not in Infino yet (_held); a line on the last ask
-    says where the steps left out are."""
+    replaced by what Infino returned for the step (`found`), then, while that
+    is not enough, the oldest steps too. Only what Infino is known to hold
+    goes: a result among `found.held`, a step whose results all are and that
+    comes before one of them (rows are written in order). With no `found`, or
+    one that does not know what Infino holds, nothing goes. The system prompt,
+    the last thing the agent was asked and its current step always stay, and
+    on a `gateway` all of the running turn, which is not in Infino yet
+    (_held); a line on the last ask says where the steps left out are."""
     held = _held(messages, gateway)
-    out, _ = _context(messages, session, held, found or Found([], None), budget_tokens, _tokens)
+    found = found or Found([], None)
+    out, _ = _context(messages, session, held, found, budget_tokens, _tokens)
     if budget_tokens <= 0 or _tokens(out) <= budget_tokens:
         return out
     head = 0
@@ -356,7 +362,13 @@ def fit(messages: list[dict[str, Any]], session: str, budget_tokens: int,
         head += 1
     asks = [i for i, m in enumerate(out) if m.get("role") == "user"]
     ask = asks[-1] if asks else None
-    steps = [s for s in _steps(out, head)[:-1] if s[0] < held]  # the current step stays
+    known = found.held or frozenset()
+    # How far Infino holds the session: up to the last result it holds.
+    reach = 1 + max((i for i, m in enumerate(out[:held])
+                     if m.get("role") == "tool" and str(m.get("tool_call_id", "")) in known), default=-1)
+    steps = [(first, end) for first, end in _steps(out, head)[:-1]  # the current step stays
+             if end <= reach and all(str(m.get("tool_call_id", "")) in known
+                                     for m in out[first:end] if m.get("role") == "tool")]
     drop: set[int] = set()
     over = _tokens(out) - budget_tokens
     for first, end in steps:
@@ -485,10 +497,24 @@ class InfinoContextEngine(ContextEngine):
         query = step_query(messages)
         try:
             found = self._search(query, self._session_id, messages) if query and self._session_id else None
-        except Exception as e:  # no answer: every earlier result is left in Infino
-            logger.info("infino: the context search failed (%s); compacting without it", e)
+            if found is not None and found.held is None:
+                found = Found(found.rows, self._held_here(self._session_id))
+        except Exception as e:  # no answer: nothing is known to be in Infino, so nothing is left there
+            logger.info("infino: the context search failed (%s); the history stays as it is", e)
             found = None
         return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD), self._gateway(), found)
+
+    def _held_here(self, session: str) -> Optional[frozenset[str]]:
+        """Not signed in, the call ids whose results this machine's team
+        tables hold for `session` and those it carries on from: what
+        `infino_sql` reads then (backend.query). None signed in: a session
+        the cloud is not searched for keeps its rows where `infino_sql` does
+        not read (a personal one without a personal database)."""
+        s = config.load()
+        if s.signed_in:
+            return None
+        return frozenset(str(r.get("tool_call_id")) for r in
+                         backend.for_settings(s).query(held_sql((session, *self._earlier))) if r.get("tool_call_id"))
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None) -> Found:
         """Infino's answer for `query`: this session's tool results ranked for

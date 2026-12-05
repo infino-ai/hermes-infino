@@ -432,11 +432,22 @@ def test_the_engine_is_not_hermess_compressor():
     assert isinstance(engine, ContextEngine) and not isinstance(engine, ContextCompressor)
 
 
-def test_compaction_leaves_older_steps_in_infino():
+def kept_here(provider, messages: list[dict]) -> None:
+    """`messages` in this machine's tables, each turn written as the provider
+    writes it: where Infino holds a session when the profile is not signed in."""
+    asks = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    for k, i in enumerate(asks):
+        end = asks[k + 1] if k + 1 < len(asks) else len(messages)
+        provider.sync_turn(messages[i]["content"], "", session_id=SESSION, messages=messages[1:end])
+    provider._drain()
+
+
+def test_compaction_leaves_older_steps_in_infino(home, tmp_path):
     """Hermes compacts only when a request would not fit the model's context.
     The engine then leaves the results, and if need be the oldest steps, in
     Infino: no call is parted from its result, and the system prompt, the
     last ask and the current step stay."""
+    _, provider = make_manager(tmp_path)
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=20_000)
     engine.bind_session_state(session_id=SESSION)
@@ -444,6 +455,7 @@ def test_compaction_leaves_older_steps_in_infino():
                                  "total_tokens": engine.threshold_tokens + 10})
     assert engine.should_compress()
     messages = request(results=30)
+    kept_here(provider, messages)
     before = copy.deepcopy(messages)
     out = engine.compress(messages)
     assert messages == before
@@ -477,21 +489,61 @@ def screenshot(i: int) -> list[dict]:
 
 
 @pytest.mark.parametrize("step", [written, screenshot], ids=["call arguments", "images"])
-def test_compaction_counts_the_session_as_hermes_does(step):
+def test_compaction_counts_the_session_as_hermes_does(home, tmp_path, step):
     """Hermes compacts when its estimate passes the threshold, and that
     estimate counts each call's arguments and each image: a session whose cost
     is there, not in its messages' text, is brought within the threshold too."""
+    _, provider = make_manager(tmp_path)
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=20_000)
     engine.bind_session_state(session_id=SESSION)
     messages = request(results=0) + [m for i in range(30) for m in step(i)]
+    kept_here(provider, messages)
     assert estimate_messages_tokens_rough(messages) > engine.threshold_tokens
     out = engine.compress(messages)
     assert estimate_messages_tokens_rough(out) <= engine.threshold_tokens * context.FIT_TO_THRESHOLD
     assert out[1]["content"].startswith("Review PR 144.") and context.LEFT_OUT_MARK in out[1]["content"]
     assert out[-2:] == messages[-2:]  # the current step, whole
     # Within the budget, nothing is left out: every step stays.
-    assert context.fit(messages, SESSION, estimate_messages_tokens_rough(messages)) == messages
+    assert context.fit(messages, SESSION, estimate_messages_tokens_rough(messages), found=nothing("", SESSION)) == \
+        messages
+
+
+def test_compaction_leaves_in_infino_only_what_it_holds(home, tmp_path):
+    """Compaction leaves out only what Infino is known to hold: with no answer
+    from Infino (a failed search, or one that does not know what it holds),
+    or on a machine whose tables do not hold the session, the history stays
+    as it is. A step whose result Infino does not hold stays, and so does
+    every step after the last result it holds."""
+    messages = request(results=30)
+    budget = estimate_messages_tokens_rough(messages) // 10
+    assert context.fit(messages, SESSION, budget) == messages
+    assert context.fit(messages, SESSION, budget, found=context.Found([], None)) == messages
+    assert context.fit(messages, SESSION, budget, found=context.Found([], frozenset())) == messages
+
+    def failed(query, session, messages=None):
+        raise TimeoutError("no answer")
+
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000)
+    engine.bind_session_state(session_id=SESSION)
+    engine._search = failed
+    assert engine.compress(messages) == messages
+    del engine._search
+    assert engine.compress(messages) == messages  # not signed in, and this machine holds none of it
+
+    out = context.fit(messages, SESSION, budget, found=context.Found([], HELD - {"call_3", "call_20"}))
+    kept = {m["tool_call_id"]: m["content"] for m in out if m["role"] == "tool"}
+    assert is_whole(kept["call_3"]) and is_whole(kept["call_20"])  # not in Infino: whole, with their calls
+    assert "call_0" not in kept and context.LEFT_OUT_MARK in out[1]["content"]
+    # A message after the last result Infino holds may not be in Infino yet.
+    later = {f"call_{i}" for i in range(25, 30)}
+    at = next(i for i, m in enumerate(messages) if m.get("tool_call_id") == "call_26") + 1
+    messages = messages[:at] + [{"role": "assistant", "content": "Still reading."}] + messages[at:]
+    out = context.fit(messages, SESSION, 1, found=context.Found([], HELD - later - {"call_3"}))
+    kept = {m["tool_call_id"]: m["content"] for m in out if m["role"] == "tool"}
+    assert set(kept) == later | {"call_3"} and all(is_whole(c) for c in kept.values())
+    assert {"role": "assistant", "content": "Still reading."} in out
 
 
 @pytest.mark.parametrize("where", ["telegram", "cli"])
@@ -505,6 +557,8 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     engine.bind_session_state(session_id=SESSION)
     engine.on_session_start(SESSION, platform=where)
     messages = running_turn()
+    # The earlier turn was written when it ended; elsewhere, the running one as it ran too.
+    kept_here(provider, messages if where == "cli" else messages[:-7])
     out = engine.compress(messages)
     whole = [c for c in tool_contents(out) if is_whole(c)]
     if where == "cli":
@@ -517,7 +571,8 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     provider._drain()
     rows = sorted(local_rows(tmp_path, tables.CONVERSATIONS), key=lambda r: r["seq"])
     stored = [r["tool_result"] for r in rows if r["role"] == "tool"]
-    assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
+    assert stored == [f"{i}:" + "x" * RESULT_CHARS for i in range(30)] + \
+        [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
 
 
 def test_compaction_keeps_what_infino_ranks_whole(env, platform):
@@ -543,7 +598,9 @@ def test_a_session_within_the_threshold_is_not_compacted():
     assert not engine.should_compress()
 
 
-def test_compaction_that_needs_no_step_dropped_keeps_every_step():
+def test_compaction_that_needs_no_step_dropped_keeps_every_step(home, tmp_path):
+    _, provider = make_manager(tmp_path)
+    kept_here(provider, request(results=30))
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=1_000_000)
     engine.bind_session_state(session_id=SESSION)
