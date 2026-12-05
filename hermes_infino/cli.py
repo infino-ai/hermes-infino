@@ -129,28 +129,37 @@ NOTHING_SENT = "Nothing was created or sent."
 
 
 def register_cli(parser: argparse.ArgumentParser) -> None:
-    sub = parser.add_subparsers(dest="infino_action")
+    # Hermes builds this parser with argparse's raw formatter, which prints the
+    # plugin's one-line description unwrapped (230-odd columns); the default
+    # formatter wraps it, like every other line, to the terminal's width. Short
+    # metavars keep the usage lines, which argparse cannot break, within 60.
+    parser.formatter_class = argparse.HelpFormatter
+    sub = parser.add_subparsers(dest="infino_action", metavar="ACTION")
     sub.add_parser("status", help="local or signed in, and how far behind the cloud is")
     login = sub.add_parser("login", help="sign in to Infino, then push this machine's memory, conversations, "
                                          "traces and skills")
-    login.add_argument("--url", default="",
+    login.add_argument("--url", default="", metavar="URL",
                        help=f"the Infino platform's URL, for a private VPC or on-premises deployment "
                             f"(default {DEFAULT_URL})")
-    login.add_argument("--email", default="", help="sign in with this Infino account (asks for its password)")
+    login.add_argument("--email", default="", metavar="EMAIL",
+                       help="sign in with this Infino account (asks for its password)")
     login.add_argument("--new-account", action="store_true", help="create a new Infino account")
-    login.add_argument("--api-key-file", default="",
+    login.add_argument("--api-key-file", default="", metavar="FILE",
                        help="sign in with the API key in this file (the key alone, on one line)")
-    login.add_argument("--team-database", default="", help=f"the team's database (default {DEFAULT_DATABASE})")
-    login.add_argument("--personal-database", default="",
+    login.add_argument("--team-database", default="", metavar="DB",
+                       help=f"the team's database (default {DEFAULT_DATABASE})")
+    login.add_argument("--personal-database", default="", metavar="DB",
                        help="your personal database, made if it is missing")
     login.add_argument("--no-personal-database", action="store_true",
                        help="no personal database: what is personal stays on this machine")
     login.add_argument("--yes", action="store_true", help="agree to the upload when using --api-key-file")
     logout = sub.add_parser("logout", help="sign out of Infino, and revoke the key the sign-in made")
-    logout.add_argument("--email", default="", help="the account to revoke the key with (asks for its password)")
+    logout.add_argument("--email", default="", metavar="EMAIL",
+                        help="the account to revoke the key with (asks for its password)")
     logout.add_argument("--keep-key", action="store_true", help="sign out here, and leave the key working")
     rotate = sub.add_parser("rotate", help="replace this profile's Infino API key with a new one")
-    rotate.add_argument("--email", default="", help="the account the key is of (asks for its password)")
+    rotate.add_argument("--email", default="", metavar="EMAIL",
+                        help="the account the key is of (asks for its password)")
     rotate.add_argument("--now", action="store_true",
                         help="revoke the old key now, not after the platform's grace window")
     sub.add_parser("sync", help="push what the cloud does not have yet")

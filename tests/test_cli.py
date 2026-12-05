@@ -7,6 +7,7 @@ import io
 import threading
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,10 @@ NO_SCHEME_URL = "api.platform.infino.ws"
 REFUSED_TEXT = "refuse-this-row"
 # "Too large": a refusal that sets the row aside rather than stopping the sync.
 TOO_LARGE = 413
+# The plugin's description, which Hermes shows atop `hermes infino --help`.
+PLUGIN_DESCRIPTION = next(line.split(":", 1)[1].strip().strip('"')
+                          for line in (Path(cli.__file__).parent / "plugin.yaml").read_text().splitlines()
+                          if line.startswith("description:"))
 
 
 def run(*argv: str) -> int:
@@ -886,6 +891,20 @@ def test_output_wraps_to_the_terminals_width(monkeypatch, columns):
     lines = cli.wrap(notice).splitlines()
     assert max(map(len, lines)) <= int(columns) and len(lines) > len(notice.splitlines())
     assert [line for line in lines if line.startswith("  - ")]  # list items keep their marker
+
+
+@pytest.mark.parametrize("columns", ["60", "80"])
+@pytest.mark.parametrize("action", [(), ("login",), ("logout",)])
+def test_help_fits_the_terminals_width(monkeypatch, capsys, columns, action):
+    monkeypatch.setenv("COLUMNS", columns)
+    # As Hermes attaches the command: its raw formatter, the plugin's description.
+    parser = argparse.ArgumentParser(prog="hermes infino", description=PLUGIN_DESCRIPTION,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.register_cli(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args([*action, "--help"])
+    for line in capsys.readouterr().out.splitlines():
+        assert len(line) <= int(columns), line
 
 
 def test_wrapping_keeps_a_path_whole(monkeypatch):
