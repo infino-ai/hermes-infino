@@ -4,9 +4,8 @@ Hermes would send it, checked for what Hermes and the providers rely on:
 - every request keeps Hermes's messages, roles and order, and each tool result
   its call id, so each call still has its result;
 - the prompt, the task and every assistant message go unchanged; the current
-  step's results go whole; only older results are replaced, and only in the
-  request;
-- what Infino found rides on the last message only;
+  step's results and those Infino ranks go whole; only other older results
+  are replaced, and only in the request; nothing is added;
 - each request starts as the one before did, so the provider's cache holds;
 - Hermes's own converters turn every request into a valid Anthropic and
   Responses request: each tool_use / function_call keeps its result.
@@ -56,8 +55,9 @@ def session(steps: int) -> list[dict]:
 
 
 def found(query: str, session_id: str) -> list[dict]:
+    """Infino's ranking for each step: one earlier result, step 4's file read."""
     return [{"session_id": session_id, "seq": 9, "chunk": 0, "role": "tool", "tool_name": "read_file",
-             "tool_args": "", "tool_result": "export function recordApplied() {}"}]
+             "tool_args": "", "tool_result": "4.0:" + "x" * SIZES[4]}]
 
 
 def replay() -> list[tuple[list[dict], list[dict]]]:
@@ -84,10 +84,7 @@ def test_every_request_keeps_hermes_messages_roles_and_call_ids():
             assert s["role"] == b["role"]
             assert s.get("tool_call_id") == b.get("tool_call_id")
             if b["role"] != "tool":
-                # Prompt, task and assistant steps (with their calls) go unchanged,
-                # except what was found, on the last message.
-                if s is not sent[-1]:
-                    assert s == b
+                assert s == b  # prompt, task and assistant steps (with their calls) go unchanged
             assert set(s) == set(b)  # no key added or dropped
         # The current step's results go whole.
         for i in range(context._current(built), len(built)):
@@ -99,10 +96,10 @@ def test_every_request_keeps_hermes_messages_roles_and_call_ids():
     assert selected > STEPS // 2  # most of a long turn is selected
 
 
-def test_found_rows_ride_on_the_last_message_only():
+def test_what_infino_ranks_stays_whole():
     for built, sent in replay():
-        marker = "[Found in Infino for this step"
-        assert all(marker not in text(m) for m in sent[:-1])
+        ranked = [i for i, m in enumerate(built) if text(m) == found("", SESSION)[0]["tool_result"]]
+        assert all(text(sent[i]) == text(built[i]) for i in ranked)
 
 
 def test_each_request_starts_as_the_one_before_did():

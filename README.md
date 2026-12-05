@@ -333,14 +333,15 @@ context:
 
 in the profile's `config.yaml`, and Hermes uses it from the next session on.
 
-Once a request passes about 240,000 characters:
+Once a request passes about 240,000 characters, Infino's ranking for the agent's current step (its last message and the calls in it) decides which earlier tool results the request carries. The search is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session's tool results in the same statement, so it ranks only this session's rows, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). Then:
 
-- Every tool result except the current step's (the results of the agent's last calls, which it hasn't seen yet) is replaced, in that request only, by a line naming the call and the `infino_sql` query that reads its output back. Results under 2,000 characters stay.
-- The agent's current step (its last message and the calls in it) is searched in this session's `conversations` rows, the search's pool is ranked for that step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`), and the best five of this session's earlier results go at the end of the request.
+- The current step's results (the ones the agent hasn't seen yet) and results under 2,000 characters stay whole.
+- Earlier results the search ranks stay whole, where they were, best first while the request stays within about 240,000 characters.
+- Every other earlier result is replaced, in that request only, by a line naming the call and the `infino_sql` query that reads its output back.
 
-Hermes's saved history isn't changed. A step's results are replaced on the next step, where the request differs from the one before anyway, and what Infino found goes on the request's last message, so each request starts the same way as the one before and the provider's prompt cache still covers it. Each search waits at most 5 seconds; one that fails or times out leaves the request with the replaced lines alone. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing.
+Nothing is added to the request and nothing stays for being recent. Hermes's saved history isn't changed, so a later request carries a result whole again when the search ranks it for that step. Each search waits at most 5 seconds; one that fails or times out leaves the request as Hermes built it. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing, and its requests go as Hermes built them.
 
-If a session still nears the model's context limit, the engine compacts it with no model call: the same results are left in Infino in the saved history, and if that isn't enough, the oldest steps too, with a line on the last ask saying where they are. The system prompt, the last ask and the current step always stay. When Hermes moves a compacted session to a new id, the search still finds the results from before. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
+If a session still nears the model's context limit, the engine compacts it with no model call: it makes the same choice in the saved history, ranked for the current step, and if that isn't enough, leaves the oldest steps in Infino too, with a line on the last ask saying where they are. The system prompt, the last ask and the current step always stay. When Hermes moves a compacted session to a new id, the search still finds the results from before. The `compression` settings in `config.yaml` configure only Hermes's built-in engine and don't reach this one. To keep Hermes's built-in engine, set `context.engine: compressor`.
 
 ## Settings
 

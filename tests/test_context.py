@@ -1,8 +1,8 @@
 """The Infino context engine against Hermes's own engine loading and request
-selection, and a fake platform: every tool result but the current step's
-leaves a large request, the request's start stays as the last one's, what
-Infino finds for the current step, ranked by the platform's triage pass, goes
-at the end, and compaction makes no model call."""
+selection, and a fake platform: once a request is large, Infino's ranking for
+the current step (one statement over this session's results, graded by the
+platform's triage pass) decides which earlier results it carries whole, the
+rest are left in Infino, and compaction makes no model call."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
 from hermes_state_registry import acquire, release_or_close
 
-from hermes_infino.context import FOUND_ROWS, MIN_ELIDE_CHARS, InfinoContextEngine
+from hermes_infino.context import MIN_ELIDE_CHARS, InfinoContextEngine
 
 from .helpers import PERSONAL_DB, TEAM_DB, local_rows, make_manager
 
@@ -55,17 +55,40 @@ def is_whole(content: str) -> bool:
     return content.endswith("x" * 100)
 
 
+def distinct(messages: list[dict]) -> list[dict]:
+    """`messages` with each tool result opening with its own line, so no
+    result's text holds another's."""
+    for m in messages:
+        if m["role"] == "tool":
+            m["content"] = f"[{m['tool_call_id']}]\n" + m["content"]
+    return messages
+
+
+def nothing(query: str, session: str) -> list[dict]:
+    """A search that ranks none of the session's earlier results for the step."""
+    return []
+
+
 def test_a_small_request_goes_as_built():
-    assert context.select(request(results=30, chars=100), SESSION) is None
-    assert context.select(request(results=3), SESSION) is None
+    assert context.select(request(results=30, chars=100), SESSION, nothing) is None
+    assert context.select(request(results=3), SESSION, nothing) is None
 
 
-def test_every_result_but_the_current_steps_leaves_a_large_request():
+def test_without_a_ranking_nothing_is_left_out():
+    """No search, or one that failed: the request goes as Hermes built it."""
+    def failed(query, session):
+        raise TimeoutError("no answer")
+
+    assert context.select(request(results=30), SESSION) is None
+    assert context.select(request(results=30), SESSION, failed) is None
+
+
+def test_what_infino_does_not_rank_leaves_a_large_request():
     """Nothing stays for being recent: the agent's current step, whose results
-    it has not seen yet, goes whole, and Infino finds the rest."""
+    it has not seen yet, goes whole, and so does what Infino ranks for it."""
     messages = request(results=30)
     before = copy.deepcopy(messages)
-    out = context.select(messages, SESSION)
+    out = context.select(messages, SESSION, nothing)
     assert messages == before  # the request Hermes built is not changed in place
     assert len(out) == len(messages)
     assert [is_whole(c) for c in tool_contents(out)] == [False] * 29 + [True]
@@ -75,6 +98,7 @@ def test_every_result_but_the_current_steps_leaves_a_large_request():
     assert 'read_file({"path": "src/file0.ts"})' in first["content"]
     assert f"{RESULT_CHARS + 2:,} characters" in first["content"]
     assert tables.session_sql(tables.sql_string(SESSION)) in first["content"]
+    assert "call again" not in first["content"]
     # The prompt, the task and every assistant step go as they were.
     assert [m for m in out if m["role"] != "tool"] == [m for m in messages if m["role"] != "tool"]
 
@@ -83,8 +107,8 @@ def test_a_request_starts_as_the_last_one_did():
     """A step's results are replaced on the next step, where the new request
     differs from the last one anyway, so the provider's cache still covers
     everything before them."""
-    first = context.select(request(results=30), SESSION)
-    next_ = context.select(request(results=31), SESSION)
+    first = context.select(request(results=30), SESSION, nothing)
+    next_ = context.select(request(results=31), SESSION, nothing)
     assert next_[: len(first) - 1] == first[:-1]
     assert is_whole(first[-1]["content"]) and not is_whole(next_[len(first) - 1]["content"])
 
@@ -94,7 +118,7 @@ def test_parallel_calls_of_the_current_step_all_go_whole():
     messages[-2]["tool_calls"].append({"id": "call_29b", "type": "function",
                                        "function": {"name": "terminal", "arguments": '{"command": "npm test"}'}})
     messages.append({"role": "tool", "tool_call_id": "call_29b", "content": "29b:" + "x" * RESULT_CHARS})
-    out = context.select(messages, SESSION)
+    out = context.select(messages, SESSION, nothing)
     assert [is_whole(c) for c in tool_contents(out)] == [False] * 29 + [True, True]
 
 
@@ -102,7 +126,7 @@ def test_a_new_ask_leaves_every_result_in_infino():
     """The turn ended with the agent's reply, so it has seen every result."""
     messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
                                       {"role": "user", "content": "Now fix it."}]
-    assert not any(is_whole(c) for c in tool_contents(context.select(messages, SESSION)))
+    assert not any(is_whole(c) for c in tool_contents(context.select(messages, SESSION, nothing)))
 
 
 def running_turn(results: int = 3) -> list[dict]:
@@ -124,20 +148,20 @@ def test_a_gateways_running_turn_stays_whole():
     until then its results are in Infino nowhere, so none of them is replaced.
     The earlier turn's are."""
     messages = running_turn()
-    out = context.select(messages, SESSION, gateway=True)
+    out = context.select(messages, SESSION, nothing, gateway=True)
     assert [is_whole(c) for c in tool_contents(out)] == [False] * 30 + [True] * 3
     # Elsewhere every result is in Infino as it happens: only the current step's stays.
-    assert [is_whole(c) for c in tool_contents(context.select(messages, SESSION))] == [False] * 32 + [True]
+    assert [is_whole(c) for c in tool_contents(context.select(messages, SESSION, nothing))] == [False] * 32 + [True]
     # A correction made while the turn ran carries the turn on; it starts no new one.
     corrected = messages[:-2] + [
         {"role": "assistant", "content": ""},
         {"role": "user", "content": "Use the other file.",
          "api_content": context.CORRECTION_MARK + "\n\nUse the other file."},
     ] + messages[-2:]
-    assert [is_whole(c) for c in tool_contents(context.select(corrected, SESSION, gateway=True))] == \
+    assert [is_whole(c) for c in tool_contents(context.select(corrected, SESSION, nothing, gateway=True))] == \
         [False] * 30 + [True] * 3
     request_form = [{**m, "content": m["api_content"]} if "api_content" in m else m for m in corrected]
-    assert [is_whole(c) for c in tool_contents(context.select(request_form, SESSION, gateway=True))] == \
+    assert [is_whole(c) for c in tool_contents(context.select(request_form, SESSION, nothing, gateway=True))] == \
         [False] * 30 + [True] * 3
 
 
@@ -145,7 +169,7 @@ def test_a_short_result_stays_whole():
     messages = request(results=30)
     messages[3]["content"] = "ok"
     assert len("ok") < MIN_ELIDE_CHARS
-    out = context.select(messages, SESSION)
+    out = context.select(messages, SESSION, nothing)
     assert out[3]["content"] == "ok"
     assert not is_whole(out[5]["content"])
 
@@ -162,48 +186,46 @@ def found_row(seq: int, result: str, session: str = SESSION) -> dict:
             "tool_args": "", "tool_result": result}
 
 
-def test_what_infino_finds_for_the_step_goes_at_the_end():
-    messages = request(results=30)
+def test_what_infino_ranks_for_the_step_stays_whole_in_place():
+    """The ranking decides: a result Infino ranks for the step goes whole,
+    where Hermes put it, and only the ones it does not rank are left out.
+    Nothing is added to the request."""
+    messages = distinct(request(results=30))
     asked = []
 
     def search(query, session):
         asked.append((query, session))
-        return [found_row(4, "export function recordApplied() {}"),
-                found_row(5, messages[-1]["content"]),  # still whole in the request: not repeated
-                *[found_row(10 + i, f"older result {i}") for i in range(FOUND_ROWS + 2)]]
+        return [found_row(9, messages[3 + 2 * 7]["content"]), found_row(4, messages[3 + 2 * 2]["content"])]
 
     out = context.select(messages, SESSION, search)
     # Asked with the agent's current step: its last call.
     assert asked == [("read_file { path :  src/file29.ts }", SESSION)]
-    last = out[-1]["content"]
-    assert last.startswith(messages[-1]["content"])  # the current step's result, whole, then what was found
-    assert "[Found in Infino for this step" in last
-    assert "export function recordApplied() {}" in last
-    assert last.count("--- read_file") == FOUND_ROWS
-    assert out[:-1] == context.select(messages, SESSION)[:-1]  # everything before it as without a search
+    whole = [i for i, c in enumerate(tool_contents(out)) if is_whole(c)]
+    assert whole == [2, 7, 29]
+    assert [m for m in out if m["role"] != "tool"] == [m for m in messages if m["role"] != "tool"]
 
 
-def test_a_found_result_is_left_out_only_when_the_request_carries_it_whole():
-    """Two file reads that open with the same header are two results: the
-    older one, replaced, is found and carried; the newest, whole, is not
-    repeated, nor is one chunk of it."""
-    header = "// Copyright 2026 Infino Authors. Licensed under the Apache License, Version 2.0.\n" * 4
+def test_a_ranked_result_is_named_by_one_chunk_of_it():
+    """A long result is in Infino as chunks; a chunk the search returns names
+    the result that holds it. A row too short to name one names none."""
     messages = request(results=30)
-    messages[-1]["content"] = header + "export function recordApplied() {}\n" + "x" * RESULT_CHARS
-    older = header + "export function markUnapplied() {}\n"
-    newest = messages[-1]["content"]
+    body = messages[3 + 2 * 5]["content"]
+    messages[3 + 2 * 5]["content"] = body[:1_000] + "export function recordApplied() {}" + body[1_000:]
+    chunk = messages[3 + 2 * 5]["content"][900:900 + context.MATCH_MIN_CHARS]
+    out = context.select(messages, SESSION, lambda query, session: [found_row(11, chunk), found_row(12, "x" * 40)])
+    assert [i for i, c in enumerate(tool_contents(out)) if is_whole(c)] == [5, 29]
+
+
+def test_ranked_results_stay_whole_best_first_within_the_budget():
+    """Ranked results stay whole in the ranking's order while the request
+    stays within ELIDE_FROM_CHARS; the rest of them are left out too."""
+    messages = distinct(request(results=30))
+    ranked = list(range(28, -1, -1))  # every earlier result, the newest best
     out = context.select(messages, SESSION, lambda query, session: [
-        found_row(4, older), found_row(59, newest), found_row(59, newest[len(header):len(header) + 3_000])])
-    last = out[-1]["content"]
-    assert "export function markUnapplied() {}" in last
-    assert last.count("--- read_file") == 1
-
-
-def test_a_failed_search_leaves_the_replaced_lines_alone():
-    def search(query, session):
-        raise TimeoutError("no answer")
-
-    assert context.select(request(results=30), SESSION, search) == context.select(request(results=30), SESSION)
+        found_row(i, messages[3 + 2 * i]["content"]) for i in ranked])
+    whole = [i for i, c in enumerate(tool_contents(out)) if is_whole(c)]
+    assert context._chars(out) <= context.ELIDE_FROM_CHARS
+    assert whole == list(range(30 - len(whole), 30)) and 2 < len(whole) < 30
 
 
 def test_the_step_is_scrubbed_before_it_is_searched_with():
@@ -241,6 +263,20 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     rows = InfinoContextEngine()._search("recordApplied", SESSION)
     assert [r["seq"] for r in rows] == [8, 4]  # this session's, in the grader's order
     assert platform.reranked[-1]["rerank"]["question"] == "recordApplied"
+    assert set(platform.sql_searches) == {TEAM_DB}  # hybrid, refused for a keyword-only table, then keyword
+
+
+def test_the_search_is_one_statement_filtered_to_the_session():
+    """The session is in the statement's WHERE, which scopes the search before
+    it ranks: in a team database the top rows are this session's, not the
+    team's with this session's few left after."""
+    sql = context.search_sql("it's recordApplied", (SESSION, "earlier"))
+    assert sql.startswith("SELECT session_id, seq, chunk, role, tool_name, tool_args, tool_result, score FROM ")
+    assert ("FROM hybrid_search('conversations', 'tool_result', 'it''s recordApplied', 'embedding', "
+            '{{q:"it\'s recordApplied"}}, 50) ') in sql
+    assert f"WHERE session_id IN ('{SESSION}', 'earlier') AND role = 'tool'" in sql
+    keyword = context.search_sql("recordApplied", (SESSION,), vector=False)
+    assert "FROM bm25_search('conversations', 'tool_result', 'recordApplied', 50) " in keyword
 
 
 @pytest.mark.parametrize("triage", [True, False])
@@ -249,18 +285,36 @@ def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypat
     With the triage pass, the keyword fallback's ranked search would answer only
     after the time is spent, so the request goes without it; without it, the
     plain search answers in what is left and still goes in."""
-    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+    text = "recordApplied writes the record after the load" + BIG
+    keyword_conversations(platform, TEAM_DB, [found_row(4, text)])
     platform.rerank_supported = triage
     platform.rerank_delay_s = 0.4  # every ranked search: the vector leg's and the keyword fallback's
     monkeypatch.setattr(context, "SEARCH_TIMEOUT_S", 0.6)
-    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    messages = ranked_request(text)
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
     start = time.monotonic()
     out = engine.select_context(messages)
     elapsed = time.monotonic() - start
     assert elapsed < 0.75  # two ranked searches in a row take 0.8 s
-    assert ("recordApplied writes the record" in out[-1]["content"]) is not triage
+    # With the triage pass the time runs out: no ranking, the request goes as built.
+    assert (out is None) is triage
+    assert triage or carried(out, text)
+
+
+BIG = "\n" + "y" * 3_000  # a result long enough to be left out
+
+
+def ranked_request(*results: str) -> list[dict]:
+    """A large request whose first results are `results`, then an ask."""
+    messages = request(results=30)
+    for k, text in enumerate(results):
+        messages[3 + 2 * k]["content"] = text
+    return messages + [{"role": "user", "content": "Where is recordApplied?"}]
+
+
+def carried(out: list[dict], text: str) -> bool:
+    return any(m["role"] == "tool" and m["content"] == text for m in out)
 
 
 def keyword_conversations(platform, database: str, rows: list[dict]) -> None:
@@ -269,7 +323,7 @@ def keyword_conversations(platform, database: str, rows: list[dict]) -> None:
 
 
 def searched(platform) -> set[str]:
-    return {path.rsplit("/", 1)[-1] for path, _ in platform.requests if "_search/" in path}
+    return set(platform.sql_searches)
 
 
 @pytest.mark.parametrize("how", ["personal profile", "personal search", "personal job's delivery"])
@@ -277,10 +331,10 @@ def test_a_personal_session_is_searched_where_its_rows_go(env, platform, how):
     """A session whose rows are written to the person's own database (privacy.py)
     is searched there, however it became personal."""
     env.setenv("INFINO_PERSONAL_DATABASE", PERSONAL_DB)
-    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
-    keyword_conversations(platform, PERSONAL_DB, [found_row(4, "recordApplied in the person's own tables")])
-    messages = request(results=30)
-    messages.append({"role": "user", "content": "Where is recordApplied?"})
+    team, own = "recordApplied as the team's tables hold it" + BIG, "recordApplied in the person's own tables" + BIG
+    keyword_conversations(platform, TEAM_DB, [found_row(6, team)])
+    keyword_conversations(platform, PERSONAL_DB, [found_row(4, own)])
+    messages = ranked_request(team, own)
     if how == "personal profile":
         env.setenv("INFINO_PERSONAL_PROFILE", "on")
     elif how == "personal search":
@@ -292,24 +346,23 @@ def test_a_personal_session_is_searched_where_its_rows_go(env, platform, how):
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
     out = engine.select_context(messages)
-    assert "recordApplied in the person's own tables" in out[-1]["content"]
-    assert "as the team's tables hold it" not in out[-1]["content"]
+    assert carried(out, own) and not carried(out, team)
     assert searched(platform) == {PERSONAL_DB}
 
 
 def test_a_team_session_is_searched_in_the_teams_database(env, platform):
     env.setenv("INFINO_PERSONAL_DATABASE", PERSONAL_DB)
     env.setenv("INFINO_PERSONAL_JOBS", "email-digest")
-    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
-    keyword_conversations(platform, PERSONAL_DB, [found_row(4, "recordApplied in the person's own tables")])
-    messages = request(results=30)
+    team, own = "recordApplied as the team's tables hold it" + BIG, "recordApplied in the person's own tables" + BIG
+    keyword_conversations(platform, TEAM_DB, [found_row(6, team)])
+    keyword_conversations(platform, PERSONAL_DB, [found_row(4, own)])
+    messages = ranked_request(team, own)
     messages[1]["content"] = ("Cronjob Response: weekly-report\n(job_id: d4e5f6)\n-------------\n\n"
                               "12 deploys.")  # a job not listed as personal
-    messages.append({"role": "user", "content": "Where is recordApplied?"})
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
     out = engine.select_context(messages)
-    assert "as the team's tables hold it" in out[-1]["content"]
+    assert carried(out, team) and not carried(out, own)
     assert searched(platform) == {TEAM_DB}
 
 
@@ -332,7 +385,7 @@ def test_hermes_sends_what_the_engine_selects(home):
     history = copy.deepcopy(messages[1:])
     out = _apply_context_engine_selection(agent, messages, history, messages[1], logger=MagicMock())
     assert out is not messages
-    assert out == context.select(messages, SESSION)
+    assert out == context.select(messages, SESSION, nothing)
     assert history == messages[1:]  # Hermes's saved history is untouched
 
 
@@ -440,44 +493,18 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
 
 
-@pytest.mark.parametrize("chars, budget", [(RESULT_CHARS, 250_000), (1_000, 2_500)],
-                         ids=["results replaced", "steps left out"])
-def test_a_compacted_history_is_searched_however_small(chars, budget):
-    """What compaction left in Infino is in the request nowhere else, so the
-    next request is searched though it is too small to replace anything."""
-    compacted = context.fit(request(results=30, chars=chars), SESSION, budget_tokens=budget)
-    replaced = any(c.startswith(context.ELIDED_MARK) for c in tool_contents(compacted))
-    assert replaced is (chars == RESULT_CHARS) and (len(compacted) < 62) is (chars != RESULT_CHARS)
-    compacted.append({"role": "user", "content": "Where is recordApplied?"})
-    assert context._chars(compacted) < context.ELIDE_FROM_CHARS
-    asked = []
-
-    def search(query, session):
-        asked.append((query, session))
-        return [found_row(4, "export function recordApplied() {}")]
-
-    out = context.select(compacted, SESSION, search)
-    assert asked == [("Where is recordApplied?", SESSION)]
-    assert out[:-1] == compacted[:-1]
-    assert out[-1]["content"].startswith("Where is recordApplied?")
-    assert "export function recordApplied() {}" in out[-1]["content"]
-    # Nothing found: the request goes as built.
-    assert context.select(compacted, SESSION, lambda query, session: []) is None
-    # A small history never compacted is not searched.
-    small = request(results=3) + [{"role": "user", "content": "Where is recordApplied?"}]
-    assert context.select(small, SESSION, search) is None and len(asked) == 1
-
-
-def test_the_engine_searches_after_its_compaction(env, platform):
-    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+def test_compaction_keeps_what_infino_ranks_whole(env, platform):
+    """Compaction is the same choice made in the saved history: a result
+    Infino ranks for the step stays whole there; the rest is left in Infino."""
+    text = "recordApplied writes the record after the load" + BIG
+    keyword_conversations(platform, TEAM_DB, [found_row(4, text)])
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=200_000)
     engine.bind_session_state(session_id=SESSION)
-    compacted = engine.compress(request(results=30))
-    compacted.append({"role": "user", "content": "Where is recordApplied?"})
-    assert context._chars(compacted) < context.ELIDE_FROM_CHARS
-    out = engine.select_context(compacted)
-    assert "recordApplied writes the record after the load" in out[-1]["content"]
+    messages = ranked_request(text)
+    out = engine.compress(messages)
+    assert carried(out, text)
+    assert sum(is_whole(c) for c in tool_contents(out)) == 1  # the current step's; every other earlier result is a line
     assert searched(platform) == {TEAM_DB}
 
 
@@ -493,7 +520,7 @@ def test_compaction_that_needs_no_step_dropped_keeps_every_step():
     engine.update_model(model="test-model", context_length=1_000_000)
     engine.bind_session_state(session_id=SESSION)
     out = engine.compress(request(results=30))
-    assert out == context.select(request(results=30), SESSION)
+    assert out == context.select(request(results=30), SESSION, nothing)
 
 
 def test_a_session_hermes_moved_to_a_new_id_still_finds_its_earlier_results(env, platform):

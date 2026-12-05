@@ -232,8 +232,7 @@ def test_the_cloud_ranks_recall_for_the_question_and_its_order_stands(team_local
     assert lines(block) == ["- [team] deploys moved to Thursday", "- [team] deploys deploys on Tuesday"]
     asked = {body["table_name"]: body for body in platform.reranked}
     assert set(asked) == {tables.MEMORY, tables.HISTORY}  # current memories and their history, each ranked
-    assert asked[tables.MEMORY]["rerank"] == {"question": "when are deploys",
-                                               "k": recall.RECALL_K * recall.CHAT_FILTER_DEPTH}
+    assert asked[tables.MEMORY]["rerank"]["question"] == "when are deploys"
     assert {tables.SUPERSEDED, tables.SUPERSEDED_BY} <= set(asked[tables.HISTORY]["projection"])
 
 
@@ -409,3 +408,19 @@ def test_a_reranked_response_is_read_under_rows():
     assert _rows({"rows": [{"a": 1}], "rerank": {"graded": 1}}) == [{"a": 1}]
     assert _rows({"data": [{"a": 2}]}) == [{"a": 2}]
     assert _rows([{"a": 3}]) == [{"a": 3}]
+
+
+def test_recall_ranks_only_what_the_chat_may_see(team_local, cloud, platform):
+    """The chat's visibility is in the search statement's WHERE, which scopes
+    the search before it ranks: other chats' memories, however many and
+    however close to the question, never take the places of this chat's."""
+    cloud.append(TEAM_DB, tables.MEMORY, [
+        *[{"row_id": f"o{i}", "content": f"deploys deploys deploys {i}", tables.CHAT: "another-chat"}
+          for i in range(3 * recall.RECALL_K)],
+        {"row_id": "t", "content": "deploys freeze on Fridays"}])
+    block, n = Recaller([cloud_source(team_local, (2 ** 62, ""))], cloud).recall("deploys")
+    assert n == 1 and "freeze on Fridays" in block
+    sql = recall.search_sql(tables.MEMORY, "deploys", recall.RECALL_K, recall.PROJECTION,
+                            recall.visible_sql(GROUP, ("Dana",)), vector_field=tables.EMBEDDING_COLUMN)
+    assert f"WHERE coalesce({tables.CHAT}, '') IN ('', '{GROUP.key}') AND author IN ('Dana')" in sql
+    assert "{{q:\"deploys\"}}" in sql
