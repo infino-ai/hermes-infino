@@ -139,8 +139,24 @@ def test_what_infino_returned_goes_best_first_each_once_within_the_budget():
 
 
 def test_what_the_request_carries_already_is_not_carried_twice():
-    block = context.context_block([found_row(4, "carried"), found_row(5, "new")], SESSION, carried="x carried y")
-    assert "\nnew" in block and "\ncarried" not in block
+    messages = [
+        {"role": "system", "content": "carried"},
+        {"role": "user", "content": "Review PR 144."},
+        {"role": "assistant", "content": "Reviewed."},
+        {"role": "user", "content": "Now fix it. The answer is no."},
+    ]
+    out = context.select(messages, SESSION, answer(found_row(4, "carried"), found_row(5, "new"), found_row(6, "no")))
+    assert out is not None
+    block = ask_text(out, -1)
+    assert "\nnew" in block and "\nno" in block and "\ncarried" not in block
+
+
+def test_a_tool_result_carried_in_hermes_wrapped_form_is_not_carried_twice():
+    text = "the page's body"
+    row = {**found_row(7, text), "tool_name": "web_extract"}
+    carried = make_tool_result_message("web_extract", text, "")["content"]
+    block = context.context_block([row, found_row(8, "new")], SESSION, carried=[carried])
+    assert "\nnew" in block and text not in block
 
 
 def test_an_assistant_rows_calls_go_with_its_text():

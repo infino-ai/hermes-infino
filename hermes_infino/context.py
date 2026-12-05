@@ -51,6 +51,7 @@ import io
 import json
 import logging
 import time
+from collections.abc import Collection
 from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
@@ -167,21 +168,29 @@ def row_text(row: dict) -> str:
     return f"[message {seq}{part}: {role}]\n{text}"
 
 
-def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS, carried: str = "") -> str:
+def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS,
+                  carried: Collection[str] = ()) -> str:
     """What Infino returned, as the request carries it: its rows best first,
-    each once, while they fit in `budget` characters, leaving out a row
-    whose text is in `carried` (the request's own text) already."""
+    each once, while they fit in `budget` characters, leaving out a row whose
+    text is exactly one of `carried` (the request's whole message texts)."""
     parts = [f"{CONTEXT_MARK}Everything else said and done earlier in this session is in Infino too; "
              f"{_where(session)}.]"]
     room, seen = budget - len(parts[0]), set()
+    whole = {carried} if isinstance(carried, str) else set(carried)
     for r in rows:
         key = (r.get("session_id"), r.get("seq"), int(r.get(tables.CHUNK) or 0))
         if key in seen:
             continue
         seen.add(key)
         own = str(r.get("tool_result") or r.get("content") or "")
-        if own and own in carried:
-            continue
+        if own:
+            shown = {own}
+            if r.get("role") == "tool":
+                # A high-risk result is in the request inside Hermes's
+                # untrusted-data block, not as the row's bare text.
+                shown.add(make_tool_result_message(str(r.get("tool_name") or "tool"), own, "")["content"])
+            if shown & whole:
+                continue
         text = row_text(r)
         if len(text) + 2 <= room:
             parts.append(text)
@@ -341,7 +350,7 @@ def select(messages: list[dict[str, Any]], session: str = "",
     if not rows:
         return None
     kept = _kept(messages, session, plan)
-    block = context_block(rows, session, carried="\n".join(_text(m.get("content")) for m in kept))
+    block = context_block(rows, session, carried=[_text(m.get("content")) for m in kept])
     if kept[-1].get("role") == "user":
         return [*kept[:-1], _with_text(kept[-1], block)]
     return [*kept, {"role": "user", "content": block}]
