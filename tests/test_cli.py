@@ -344,6 +344,13 @@ def test_another_person_on_the_team_gets_another_personal_database(home, platfor
     assert platform.key_reaches(lee, second) and not platform.key_reaches(lee, first)
 
 
+def test_a_password_is_sent_as_typed_spaces_and_all(home, platform, tmp_path, terminal):
+    platform.add_account(EMAIL, f" {PASSWORD} ")
+    terminal("y", password=f" {PASSWORD} ")
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB, "--email", EMAIL) == 0
+    assert platform.wrong_passwords == 0 and config.read_credentials(tmp_path)["api_key"].startswith("inf_")
+
+
 def test_a_wrong_password_is_asked_again_then_nothing_is_made(home, platform, tmp_path, terminal, capsys):
     platform.add_account(EMAIL, PASSWORD)
     terminal("y", password="not it")
@@ -374,7 +381,7 @@ def test_a_key_the_platform_will_not_mint_leaves_nothing_saved(home, platform, t
 
 
 def test_an_empty_email_takes_a_pasted_key(home, platform, tmp_path, terminal):
-    terminal("1", "", "y", password="team-key")
+    terminal("1", "", "y", password=" team-key\n")  # what pasting leaves around a key is not part of it
     assert run("login", "--url", platform.url, "--team-database", TEAM_DB) == 0
     creds = config.read_credentials(tmp_path)
     assert creds["api_key"] == "team-key" and "key_name" not in creds and platform.minted == {}

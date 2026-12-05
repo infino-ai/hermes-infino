@@ -375,8 +375,10 @@ def _ask(question: str) -> bool:
 
 
 def _secret(question: str) -> str:
+    """What the person types, exactly: a password may begin or end with a
+    space."""
     try:
-        return getpass.getpass(_prompt(question)).strip()
+        return getpass.getpass(_prompt(question))
     except EOFError:
         return ""
 
@@ -646,7 +648,7 @@ def _how(args, url: str) -> Optional[tuple[str, str]]:
     email = _input("Email (leave it empty to paste an API key instead): ")
     if email:
         return "account", email
-    key = _secret("API key: ")
+    key = _secret("API key: ").strip()
     if not key:
         say(f"infino: no key given. {NOTHING_SENT}", err=True)
         return None
