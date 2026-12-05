@@ -356,6 +356,23 @@ def ensure_engine() -> None:
         logger.info("infino: context.engine was not set (%s)", e)
 
 
+def _compacted_from(session_db: Any, session_id: str) -> tuple[str, ...]:
+    """The sessions `session_id` carries on from, oldest first, as Hermes's
+    store links them (get_compression_lineage): only compaction carries a
+    session on under a new id; a /branch, a /new and a delegate's run start
+    conversations of their own. Nothing without a store, or with one that
+    cannot be read."""
+    lineage: Any = getattr(session_db, "get_compression_lineage", None)
+    if not session_id or not callable(lineage):
+        return ()
+    try:
+        ids = [str(i) for i in lineage(session_id) or ()]
+    except Exception as e:  # a store another process holds: the session's own results are still found
+        logger.info("infino: could not read session %s's compaction lineage: %s", session_id, e)
+        return ()
+    return tuple(ids[:ids.index(session_id)]) if session_id in ids else ()
+
+
 class InfinoContextEngine(ContextEngine):
     """A Hermes context engine whose requests leave older tool output in
     Infino and carry what Infino ranks for the current step, and that never
@@ -368,6 +385,8 @@ class InfinoContextEngine(ContextEngine):
         # The sessions this one carries on from: Hermes moves a session it
         # compacts to a new id, and the earlier results keep the old one.
         self._earlier: tuple[str, ...] = ()
+        # Hermes's session store, as bind_session_state() hands it over.
+        self._session_db: Any = None
         self._keyword_only = False
         # The session's platform, as Hermes names it on_session_start.
         self._platform = ""
@@ -377,18 +396,25 @@ class InfinoContextEngine(ContextEngine):
         return ENGINE_NAME
 
     def bind_session_state(self, session_db: Any = None, session_id: str = "") -> None:
+        """A fresh engine on a resumed session (a new process, a gateway's
+        agent built per message) learns from Hermes's store which sessions
+        it carries on from."""
+        if session_db is not None:
+            self._session_db = session_db
         if session_id != self._session_id:
-            self._earlier = ()
+            self._earlier = _compacted_from(self._session_db, session_id)
         self._session_id = session_id or ""
 
     def on_session_start(self, session_id: str, **kwargs: Any) -> None:
         if kwargs.get("platform") is not None:
             self._platform = str(kwargs["platform"])
+        session_db = kwargs.get("session_db") or self._session_db
         old = str(kwargs.get("old_session_id") or "")
         if kwargs.get("boundary_reason") == "compression" and old and old != session_id:
-            self._earlier = (*self._earlier, old)
-        elif session_id != self._session_id:
-            self._earlier = ()
+            earlier = self._earlier if old == self._session_id else _compacted_from(session_db, old)
+            self._earlier = (*earlier, old)
+        elif session_id != self._session_id:  # /resume, /new, /branch
+            self._earlier = _compacted_from(session_db, session_id)
         self._session_id = session_id or ""
 
     def _gateway(self) -> bool:

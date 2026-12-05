@@ -7,6 +7,7 @@ at the end, and compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import sqlite3
 import time
 from unittest.mock import MagicMock
 
@@ -19,6 +20,7 @@ import hermes_infino
 from hermes_infino import context, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
+from hermes_state_registry import acquire, release_or_close
 
 from hermes_infino.context import FOUND_ROWS, MIN_ELIDE_CHARS, InfinoContextEngine
 
@@ -471,3 +473,60 @@ def test_a_session_hermes_moved_to_a_new_id_still_finds_its_earlier_results(env,
     assert sorted(r["seq"] for r in rows) == [2, 4]
     engine.on_session_start("a-new-session")  # /new: nothing carries on
     assert engine._search("recordApplied", "a-new-session") == []
+
+
+def session_store(tmp_path):
+    """Hermes's session store with SESSION compacted into SESSION-2, and a
+    /branch, a /new and a delegate's run started from SESSION, as Hermes
+    marks them."""
+    db = acquire(tmp_path / "state.db")
+    db.create_session(SESSION, "cli")
+    db.end_session(SESSION, "compression")
+    db.create_session(SESSION + "-2", "cli", parent_session_id=SESSION)
+    for fork, marker in (("branch", "_branched_from"), ("new", "_reset_from"), ("delegate", "_delegate_from")):
+        db.create_session(fork, "cli", parent_session_id=SESSION, model_config={marker: SESSION})
+    return db
+
+
+def test_a_resumed_session_finds_the_results_of_the_sessions_it_was_compacted_from(env, platform, tmp_path):
+    keyword_conversations(platform, TEAM_DB, [
+        found_row(4, "recordApplied writes the record after the load"),
+        found_row(2, "recordApplied after the compaction", session=SESSION + "-2"),
+    ] + [found_row(6, f"recordApplied in the {fork}", session=fork) for fork in ("branch", "new", "delegate")])
+    db = session_store(tmp_path)
+    try:
+        # A new process, or a gateway's agent built for the next message.
+        engine = InfinoContextEngine()
+        engine.bind_session_state(db, SESSION + "-2")
+        assert sorted(r["tool_result"] for r in engine._search("recordApplied", SESSION + "-2")) == [
+            "recordApplied after the compaction", "recordApplied writes the record after the load"]
+        # /resume on a running agent starts the session without binding it.
+        engine.on_session_start("another-session")
+        assert engine._search("recordApplied", "another-session") == []
+        engine.on_session_start(SESSION + "-2", old_session_id="another-session")
+        assert len(engine._search("recordApplied", SESSION + "-2")) == 2
+        # A /branch, a /new and a delegate's run carry nothing of SESSION on.
+        for fork in ("branch", "new", "delegate"):
+            fresh = InfinoContextEngine()
+            fresh.bind_session_state(db, fork)
+            assert [r["tool_result"] for r in fresh._search("recordApplied", fork)] == [f"recordApplied in the {fork}"]
+    finally:
+        release_or_close(db)
+
+
+def test_a_store_that_cannot_be_read_still_finds_the_sessions_own_results(env, platform, tmp_path, monkeypatch):
+    keyword_conversations(platform, TEAM_DB, [
+        found_row(4, "recordApplied writes the record after the load"),
+        found_row(2, "recordApplied after the compaction", session=SESSION + "-2"),
+    ])
+    db = session_store(tmp_path)
+    try:
+        def busy(self, session_id):
+            raise sqlite3.OperationalError("database is locked")
+        monkeypatch.setattr(type(db), "get_compression_lineage", busy)
+        engine = InfinoContextEngine()
+        engine.bind_session_state(db, SESSION + "-2")
+        assert [r["tool_result"] for r in engine._search("recordApplied", SESSION + "-2")] == [
+            "recordApplied after the compaction"]
+    finally:
+        release_or_close(db)
