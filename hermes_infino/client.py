@@ -422,6 +422,9 @@ KEY_PREFIX = "inf"
 SIGN_IN_CAPABILITIES = ("read", "write", "manage")
 # The answer of a key route whose account changed under it: retried.
 CONCURRENT_CHANGE = 412
+# The answers of a platform that has no such route: not found, not allowed,
+# not implemented.
+NO_ROUTE = (404, 405, 501)
 # The characters a database pattern must escape to name one database exactly.
 _PATTERN_SPECIAL = set("\\.+*?()|[]{}^$")
 
@@ -459,11 +462,14 @@ class Console:
 
     def password_offered(self) -> bool:
         """Whether this platform takes an email and password; False when it
-        cannot say (an older platform answers 404)."""
+        has no such route (an older platform answers 404). Any other refusal
+        raises: a platform that failed to answer has said nothing either way."""
         try:
             password = self.auth_config().get("password")
-        except InfinoError:
-            return False
+        except InfinoError as e:
+            if e.status in NO_ROUTE:
+                return False
+            raise
         return isinstance(password, dict) and bool(password.get("enabled"))
 
     def sign_in(self, email: str, password: str) -> None:

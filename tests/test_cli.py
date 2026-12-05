@@ -431,6 +431,25 @@ def test_a_new_account_where_the_platform_gives_free_accounts(home, platform, tm
     assert platform.trials == 1 and config.read_credentials(tmp_path)["api_key"] == "trial-key-1"
 
 
+@pytest.mark.parametrize("status", [404, 405, 501])
+def test_a_platform_with_no_sign_in_settings_route_gives_a_free_account(home, platform, tmp_path, terminal, status):
+    platform.auth_config_status = status
+    terminal("2", "y")
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB) == 0
+    assert platform.trials == 1 and config.read_credentials(tmp_path)["api_key"] == "trial-key-1"
+
+
+@pytest.mark.parametrize("status", [500, 503, 401])
+def test_a_platform_that_fails_to_say_how_to_sign_in_makes_no_account(home, platform, tmp_path, terminal, capsys,
+                                                                       status):
+    platform.auth_config_status = status
+    terminal("y")
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB, "--new-account", "--email", EMAIL) == 1
+    assert "the platform refused" in capsys.readouterr().err
+    assert platform.trials == 0 and platform.signups == [] and platform.minted == {}
+    assert config.read_credentials(tmp_path) == {}
+
+
 @pytest.mark.parametrize("status, why", [(501, "makes no accounts from here"), (404, "makes no accounts from here"),
                                          (409, "already gave this network its free account")])
 def test_login_where_no_free_account_is_given_says_so(home, platform, tmp_path, terminal, capsys, status, why):

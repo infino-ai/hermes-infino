@@ -81,6 +81,7 @@ class FakePlatform:
         self.sessions: dict[str, str] = {}
         self.minted: dict[str, dict] = {}
         self.password_enabled = True   # /v1/auth/config offers a password sign-in
+        self.auth_config_status = None  # /v1/auth/config answers this status (404: an older platform)
         self.verify_email = True       # a sign-up mails a link (202), else it makes the account now (201)
         self.signups: list[str] = []   # each address a sign-up was asked for
         self.mint_status = None        # minting a key answers this status (402, 403)
@@ -262,6 +263,8 @@ class FakePlatform:
     def _console(self, method: str, parts: list, body: dict, session):
         route = parts[1:]
         if route == ["auth", "config"]:
+            if self.auth_config_status is not None:
+                return self.auth_config_status, {"error": "no auth config for you"}, None
             return 200, {"providers": ["google", "github"], "mail": {"enabled": True},
                          "password": {"enabled": self.password_enabled, "verify_email": self.verify_email,
                                       "reset_by_mail": True}}, None
