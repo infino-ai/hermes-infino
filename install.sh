@@ -269,7 +269,7 @@ check_disk() {
     mkdir -p "$HERMES_HOME"
     local free_kb
     free_kb="$(df -Pk "$HERMES_HOME" | awk 'NR==2 {print $4}')"
-    case "$free_kb" in ''|*[!0-9]*) warn "could not tell how much disk is free under $HERMES_HOME"; return ;; esac
+    case "$free_kb" in ''|*[!0-9]*) warn "could not tell how much disk is free under $HERMES_HOME"; return 0 ;; esac
     [ $((free_kb / 1024)) -ge "$MIN_FREE_MB" ] \
         || die "only $((free_kb / 1024)) MB free under $HERMES_HOME; the plugin needs about $MIN_FREE_MB MB."
     ok "disk: $((free_kb / 1024)) MB free under $HERMES_HOME"
@@ -352,14 +352,15 @@ check_install() {
 signed_in() { [ -f "$HERMES_HOME/infino/credentials.json" ]; }
 
 offer_login() {
-    signed_in && { ok "already signed in to Infino"; return; }
+    if signed_in; then ok "already signed in to Infino"; return 0; fi
     case "$LOGIN" in
-        no) return ;;
+        no) return 0 ;;
         ask) can_ask || return 0
              yes_to "Sign in to Infino now, to share memory with your team? (later: hermes infino login) [y/N] " n || return 0 ;;
-        yes) [ "$HAVE_TTY" = true ] || { warn "--login needs a terminal; run \`hermes infino login\` from one."; return; } ;;
+        yes) [ "$HAVE_TTY" = true ] || { warn "--login needs a terminal; run \`hermes infino login\` from one."; return 0; } ;;
     esac
     "$HERMES" infino login </dev/tty || warn "not signed in; run \`hermes infino login\` to try again."
+    return 0
 }
 
 # -- install and uninstall ------------------------------------------------------------
