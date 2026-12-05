@@ -609,7 +609,7 @@ def _local_counts() -> dict:
 
 def _signed_in_already(current: config.Settings) -> int:
     say(f"Already signed in: {current.url} / {current.team_database}, from the {current.source}.")
-    if current.api_key == config.sign_in_key():
+    if _key_from_sign_in(current):
         say("`hermes infino status` shows how far behind the cloud is, `hermes infino rotate` replaces the key, "
             "and `hermes infino logout` signs out.")
     else:
@@ -777,10 +777,18 @@ def _finish_sign_in(creds: dict, api_key: str, url: str, personal: Optional[str]
 
 # -- logout and rotate --------------------------------------------------------
 
+def _key_from_sign_in(current: config.Settings) -> bool:
+    """Whether the key in use comes from the sign-in: neither the config block
+    nor the environment sets one. A key set there takes precedence even when it
+    is the sign-in's own, so changing or removing the sign-in's would not
+    change the key in use."""
+    return bool(current.api_key) and config.KEY_ENV not in config.overrides(current.home)
+
+
 def _sign_in_only(current: config.Settings, what: str) -> bool:
     """Whether the key in use is the sign-in's, which `logout` and `rotate`
     act on; says why not when it is not."""
-    if current.signed_in and current.api_key == config.sign_in_key():
+    if current.signed_in and _key_from_sign_in(current):
         return True
     if not current.signed_in:
         say("Not signed in: everything stays on this machine.")

@@ -709,6 +709,35 @@ def test_logout_and_rotate_leave_a_key_set_elsewhere_alone(home, platform, tmp_p
     assert "not by `hermes infino login`" in err and "inf_0000000000000001" not in err
 
 
+@pytest.mark.parametrize("action", [["logout"], ["logout", "--keep-key"], ["rotate"]])
+@pytest.mark.parametrize("where", ["environment", "config"])
+def test_logout_and_rotate_leave_the_sign_ins_key_alone_when_set_elsewhere_too(home, platform, tmp_path, terminal,
+                                                                             capsys, action, where):
+    creds = signed_in_with_account(platform, terminal)
+    if where == "environment":
+        home.setenv("INFINO_API_KEY", creds["api_key"])
+    else:
+        write_tools_setting(tmp_path, f"INFINO_API_KEY: {creds['api_key']}")
+    minted = {key_id: dict(key) for key_id, key in platform.minted.items()}
+    terminal("y")
+    assert run(*action) == 1
+    assert "not by `hermes infino login`" in capsys.readouterr().err
+    # The sign-in, its personal database among it, and the key on the platform are as they were.
+    assert config.read_credentials(tmp_path) == creds and platform.minted == minted
+    assert config.load(tmp_path).personal_database == creds["personal_database"]
+
+
+def test_signed_in_again_with_the_key_set_elsewhere_points_there(home, platform, tmp_path, terminal, capsys):
+    creds = signed_in_with_account(platform, terminal)
+    capsys.readouterr()
+    assert run("login") == 0
+    assert "`hermes infino logout` signs out" in capsys.readouterr().out
+    home.setenv("INFINO_API_KEY", creds["api_key"])
+    assert run("login") == 0
+    out = capsys.readouterr().out
+    assert "take precedence over a sign-in" in out and "`hermes infino logout`" not in out
+
+
 def test_logout_revokes_a_sign_ins_key_whose_team_database_the_config_names(home, platform, tmp_path, terminal):
     write_tools_setting(tmp_path, f"INFINO_FLEET_TEAM_DATABASE: {TEAM_DB}")
     signed_in_with_account(platform, terminal)
