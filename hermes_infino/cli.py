@@ -917,13 +917,18 @@ def _rotate(args) -> int:
             "(`hermes infino logout`) and in again.", err=True)
         return 1
     creds["api_key"] = new_key
-    if not args.now:  # it works a day longer: `logout` revokes it with the current one
-        creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
+    # The old key works a day longer: `logout` revokes it with the current one. With --now it
+    # is kept until revoked below, so a revoke that fails is still left for `logout`.
+    creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
     config.write_credentials(creds)
     say(f"Rotated {creds.get('key_name') or 'the key'}: the new key is in {config.credentials_path()}, with the "
         "same name and reach. A running Hermes uses it within half a minute.")
     if args.now:
         console.revoke_key(key_id)
+        creds[REPLACED_KEYS].remove(key_id)
+        if not creds[REPLACED_KEYS]:
+            del creds[REPLACED_KEYS]
+        config.write_credentials(creds)
         say("The old key is revoked: it stops working within a minute.")
     else:
         say("The old key keeps working for a day (the platform's grace window), then expires, so nothing "

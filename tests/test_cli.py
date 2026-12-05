@@ -934,6 +934,26 @@ def test_rotate_now_leaves_nothing_for_logout_to_revoke(home, platform, tmp_path
     assert cli.REPLACED_KEYS not in config.read_credentials(tmp_path)
 
 
+def test_a_rotate_now_whose_revoke_fails_leaves_the_old_key_for_logout(home, platform, tmp_path, terminal,
+                                                                       monkeypatch):
+    creds = signed_in_with_account(platform, terminal)
+    old_id = cli.key_id_of(creds["api_key"])
+    revoke = cli.Console.revoke_key
+
+    def fails(console, key_id):
+        raise cli.InfinoError(500, "try again")
+    monkeypatch.setattr(cli.Console, "revoke_key", fails)
+    assert run("rotate", "--now") == 1
+    saved = config.read_credentials(tmp_path)
+    # The new key is saved, and the old one, still working, is recorded for `logout`.
+    assert saved["api_key"] != creds["api_key"] and saved[cli.REPLACED_KEYS] == [old_id]
+    assert old_id in platform.minted
+    monkeypatch.setattr(cli.Console, "revoke_key", revoke)
+    terminal("")
+    assert run("logout") == 0
+    assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+
+
 def test_rotate_without_a_terminal_changes_nothing(home, platform, tmp_path, terminal, monkeypatch, capsys):
     creds = signed_in_with_account(platform, terminal)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
