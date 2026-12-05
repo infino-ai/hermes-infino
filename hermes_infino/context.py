@@ -57,7 +57,7 @@ from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
 
-from . import backend, chats, config, tables
+from . import backend, chats, config, privacy, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .traces import scrub
 
@@ -166,19 +166,23 @@ def _query(text: str) -> str:
 
 def step_query(messages: list[dict[str, Any]]) -> str:
     """What the agent is doing now: its last message and the calls in it, or
-    the last thing it was asked when it has not answered yet."""
+    the last thing it was asked when it has not answered yet. Only what the
+    team's rows keep of them (provider._conversation_row): a call's personal
+    text is withheld, and an ask is what was said, without the memory Hermes
+    recalled for the turn - its fenced block, in a request's copy of the ask."""
     for m in reversed(messages):
         if m.get("role") == "assistant":
             parts = [_text(m.get("content"))]
             for call in m.get("tool_calls") or ():
                 fn = (call or {}).get("function") or {}
-                args = fn.get("arguments", "")
-                parts.append(f"{fn.get('name', '')} {args if isinstance(args, str) else json.dumps(args)}")
+                name = str(fn.get("name", ""))
+                args = privacy.withhold(name, fn.get("arguments", ""))
+                parts.append(f"{name} {args if isinstance(args, str) else json.dumps(args, default=str)}")
             query = " ".join(p for p in parts if p).strip()
             if query:
                 return _query(query)
         if m.get("role") == "user":
-            return _query(_text(m.get("content")))
+            return _query(privacy.message_text(m.get("content")).split(privacy.RECALL_FENCE)[0])
     return ""
 
 
@@ -257,12 +261,16 @@ def _replace_results(messages: list[dict[str, Any]], session: str,
 
 
 def select(messages: list[dict[str, Any]], session: str = "",
-           search: Optional[Search] = None, gateway: bool = False) -> Optional[list[dict[str, Any]]]:
+           search: Optional[Search] = None, gateway: bool = False,
+           history: Optional[list[dict[str, Any]]] = None) -> Optional[list[dict[str, Any]]]:
     """The request to send instead of `messages`, or None to send it as it is.
     `session` is the Hermes session the request belongs to; `search(query,
     session)` returns this session's earlier tool results for the query, best
     first (None: nothing is searched); `gateway`, whether the session is on a
-    gateway, where the running turn is not in Infino yet (_held). A history
+    gateway, where the running turn is not in Infino yet (_held); `history`,
+    the session's messages the request was built from, whose ask is what was
+    said, where the request's copy carries the context Hermes added for the
+    turn too: the search is asked with its step (step_query). A history
     compress() compacted is searched however small it is now: what it left in
     Infino is in the request nowhere else."""
     if _chars(messages) >= ELIDE_FROM_CHARS:
@@ -272,7 +280,7 @@ def select(messages: list[dict[str, Any]], session: str = "",
     if not replaced and not _compacted(messages):
         return None
     if search is not None and session and out[-1].get("role") in ("tool", "user"):
-        query = step_query(messages)
+        query = step_query(history or messages)
         whole = [_text(m.get("content")) for m in out if m.get("role") == "tool"]
         try:
             rows = search(query, session) if query else []
@@ -490,4 +498,5 @@ class InfinoContextEngine(ContextEngine):
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
         return select(request_messages, self._session_id,
-                      lambda query, session: self._search(query, session, request_messages), self._gateway())
+                      lambda query, session: self._search(query, session, request_messages), self._gateway(),
+                      conversation_messages)

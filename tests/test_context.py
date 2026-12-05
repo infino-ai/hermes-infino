@@ -7,6 +7,7 @@ at the end, and compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 import time
 from unittest.mock import MagicMock
@@ -225,6 +226,67 @@ def test_the_step_is_scrubbed_before_it_is_searched_with():
     assert not any("A1b2C3d4" in q for q in asked)
     assert "export KEY=" in asked[0] and asked[1].startswith("my key is ")
     assert len(asked[2]) <= context.QUERY_CHARS
+
+
+APPOINTMENT = "Dentist appointment with Dr. Lee on Tuesday at 3pm"
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("infino_remember", {"content": APPOINTMENT, "scope": "personal"}),
+    ("infino_forget", {"content": APPOINTMENT}),
+    ("memory", {"action": "add", "target": "user", "content": APPOINTMENT}),
+    ("infino_personal_search", {"query": APPOINTMENT}),
+])
+def test_a_personal_calls_text_is_not_searched_with(name, arguments):
+    """The query and its rerank question go to the team's search: a call's
+    personal text is withheld there as it is in the team's rows."""
+    messages = request(results=30)
+    messages[-2]["tool_calls"][0]["function"] = {"name": name, "arguments": json.dumps(arguments)}
+    query = context.step_query(messages)
+    assert name in query and "Dr. Lee" not in query and "Tuesday" not in query
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("infino_remember", {"content": APPOINTMENT}),
+    ("infino_remember", {"content": APPOINTMENT, "scope": "team"}),
+    ("memory", {"action": "add", "target": "memory", "content": APPOINTMENT}),
+])
+def test_a_team_calls_text_is_searched_with(name, arguments):
+    messages = request(results=30)
+    messages[-2]["tool_calls"][0]["function"] = {"name": name, "arguments": json.dumps(arguments)}
+    assert "Dr. Lee on Tuesday" in context.step_query(messages)
+
+
+def test_the_ask_is_searched_with_as_said_not_with_what_memory_recalled(home):
+    """The request's copy of the ask carries the memory Hermes recalled for
+    the turn, personal memory included; the search is asked with what was
+    said, from the history Hermes hands the engine, or without it, with the
+    request's ask up to the recall's fence."""
+    from agent.turn_context import compose_multimodal_context_part, compose_user_api_content
+
+    ask = "Where is recordApplied?"
+    history = request(results=30)[1:] + [{"role": "user", "content": ask}]
+    sent = [{"role": "system", "content": "You review pull requests."}, *copy.deepcopy(history)]
+    sent[-1]["content"] = compose_user_api_content(ask, APPOINTMENT, "")
+    multimodal = copy.deepcopy(sent)
+    multimodal[-1]["content"] = [{"type": "text", "text": ask},
+                                 {"type": "text", "text": compose_multimodal_context_part(APPOINTMENT, "")}]
+    unfenced = copy.deepcopy(sent)  # a plugin's context alone has no fence: only the history tells it apart
+    unfenced[-1]["content"] = compose_user_api_content(ask, "", APPOINTMENT)
+    asked = []
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=200_000)
+    engine.bind_session_state(session_id=SESSION)
+    engine._search = lambda query, session, messages=None: asked.append(query) or []
+    agent = MagicMock()
+    agent.session_id = SESSION
+    agent.context_compressor = engine
+    for request_messages in (sent, multimodal, unfenced):
+        _apply_context_engine_selection(agent, request_messages, history, history[-1], logger=MagicMock())
+    for request_messages in (sent, multimodal):
+        context.select(request_messages, SESSION, lambda query, session: asked.append(query) or [])
+    assert APPOINTMENT in sent[-1]["content"]  # what the request carries
+    assert [q.strip() for q in asked] == [ask] * 5
 
 
 def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
