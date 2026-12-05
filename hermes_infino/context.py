@@ -56,6 +56,7 @@ import time
 from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
+from agent.model_metadata import estimate_messages_tokens_rough
 
 from . import backend, chats, config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
@@ -72,8 +73,6 @@ ELIDE_FROM_CHARS = 240_000
 MIN_ELIDE_CHARS = 2_000
 # How much of a call's arguments a line repeats.
 ARGS_CHARS = 300
-# Hermes's own estimate of a token, in characters (estimate_messages_tokens_rough).
-CHARS_PER_TOKEN = 4
 # What compress() brings the history down to, as a share of Hermes's
 # compaction threshold: far enough under it that the next steps do not ask
 # for another compaction at once.
@@ -204,6 +203,12 @@ def _chars(messages: list[dict[str, Any]]) -> int:
     return sum(len(_text(m.get("content"))) for m in messages)
 
 
+def _tokens(messages: list[dict[str, Any]]) -> int:
+    """`messages` in tokens as Hermes estimates them for its compaction
+    threshold: their calls' arguments and their images too, not their text alone."""
+    return estimate_messages_tokens_rough(messages)
+
+
 def _current(messages: list[dict[str, Any]]) -> int:
     """Where the current step's results start: after the agent's last message.
     The results there answer its last calls; it has not seen them yet."""
@@ -296,9 +301,10 @@ def _steps(messages: list[dict[str, Any]], start: int) -> list[tuple[int, int]]:
     return [(b, (bounds[k + 1] if k + 1 < len(bounds) else len(messages))) for k, b in enumerate(bounds)]
 
 
-def fit(messages: list[dict[str, Any]], session: str, budget_chars: int,
+def fit(messages: list[dict[str, Any]], session: str, budget_tokens: int,
         gateway: bool = False) -> list[dict[str, Any]]:
-    """`messages` with no model call, in `budget_chars` where it can be: every
+    """`messages` with no model call, in `budget_tokens` (as Hermes estimates
+    them, _tokens) where it can be: every
     result before the current step left in Infino, then, while that is not
     enough, the oldest steps too. The system prompt, the last thing the agent
     was asked and its current step always stay, and on a `gateway` all of the
@@ -306,7 +312,7 @@ def fit(messages: list[dict[str, Any]], session: str, budget_chars: int,
     says where the steps left out are."""
     held = _held(messages, gateway)
     out, _ = _replace_results(messages, session, held)
-    if budget_chars <= 0 or _chars(out) <= budget_chars:
+    if budget_tokens <= 0 or _tokens(out) <= budget_tokens:
         return out
     head = 0
     while head < len(out) and out[head].get("role") == "system":
@@ -315,14 +321,14 @@ def fit(messages: list[dict[str, Any]], session: str, budget_chars: int,
     ask = asks[-1] if asks else None
     steps = [s for s in _steps(out, head)[:-1] if s[0] < held]  # the current step stays
     drop: set[int] = set()
-    over = _chars(out) - budget_chars
+    over = _tokens(out) - budget_tokens
     for first, end in steps:
         if over <= 0:
             break
         if ask is not None and first <= ask < end:
             continue  # the last ask stays
         drop.update(range(first, end))
-        over -= _chars(out[first:end])
+        over -= _tokens(out[first:end])
     if not drop:
         return out
     kept = [m for i, m in enumerate(out) if i not in drop]
@@ -439,8 +445,7 @@ class InfinoContextEngine(ContextEngine):
                  ) -> list[dict[str, Any]]:
         """The session within the model's context, with no model call (fit)."""
         self.compression_count += 1
-        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD) * CHARS_PER_TOKEN,
-                   self._gateway())
+        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD), self._gateway())
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None) -> list[dict]:
         """This session's tool results in Infino for `query`: the search's pool

@@ -7,6 +7,7 @@ at the end, and compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 import time
 from unittest.mock import MagicMock
@@ -20,6 +21,7 @@ import hermes_infino
 from hermes_infino import context, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
+from agent.model_metadata import estimate_messages_tokens_rough
 from hermes_state_registry import acquire, release_or_close
 
 from hermes_infino.context import FOUND_ROWS, MIN_ELIDE_CHARS, InfinoContextEngine
@@ -375,6 +377,43 @@ def test_compaction_leaves_older_steps_in_infino():
     assert engine.compression_count == 1
 
 
+def written(i: int) -> list[dict]:
+    """A step whose call carries the cost: a file written, answered with a short line."""
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"call_{i}", "type": "function",
+                 "function": {"name": "write_file", "arguments": json.dumps(
+                     {"path": f"src/file{i}.ts", "content": "x" * 10_000})}}]},
+            {"role": "tool", "tool_call_id": f"call_{i}", "content": "Wrote it."}]
+
+
+def screenshot(i: int) -> list[dict]:
+    """A step whose result carries the cost: an image, with a short line of text."""
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"call_{i}", "type": "function",
+                 "function": {"name": "browser_screenshot", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"call_{i}", "content": [
+                {"type": "text", "text": "The page."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]
+
+
+@pytest.mark.parametrize("step", [written, screenshot], ids=["call arguments", "images"])
+def test_compaction_counts_the_session_as_hermes_does(step):
+    """Hermes compacts when its estimate passes the threshold, and that
+    estimate counts each call's arguments and each image: a session whose cost
+    is there, not in its messages' text, is brought within the threshold too."""
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000)
+    engine.bind_session_state(session_id=SESSION)
+    messages = request(results=0) + [m for i in range(30) for m in step(i)]
+    assert estimate_messages_tokens_rough(messages) > engine.threshold_tokens
+    out = engine.compress(messages)
+    assert estimate_messages_tokens_rough(out) <= engine.threshold_tokens * context.FIT_TO_THRESHOLD
+    assert out[1]["content"].startswith("Review PR 144.") and context.LEFT_OUT_MARK in out[1]["content"]
+    assert out[-2:] == messages[-2:]  # the current step, whole
+    # Within the budget, nothing is left out: every step stays.
+    assert context.fit(messages, SESSION, estimate_messages_tokens_rough(messages)) == messages
+
+
 @pytest.mark.parametrize("where", ["telegram", "cli"])
 def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(home, tmp_path, where):
     """A gateway's provider writes the turn when it ends, from the history
@@ -401,12 +440,12 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
 
 
-@pytest.mark.parametrize("chars, budget", [(RESULT_CHARS, 1_000_000), (1_000, 10_000)],
+@pytest.mark.parametrize("chars, budget", [(RESULT_CHARS, 250_000), (1_000, 2_500)],
                          ids=["results replaced", "steps left out"])
 def test_a_compacted_history_is_searched_however_small(chars, budget):
     """What compaction left in Infino is in the request nowhere else, so the
     next request is searched though it is too small to replace anything."""
-    compacted = context.fit(request(results=30, chars=chars), SESSION, budget_chars=budget)
+    compacted = context.fit(request(results=30, chars=chars), SESSION, budget_tokens=budget)
     replaced = any(c.startswith(context.ELIDED_MARK) for c in tool_contents(compacted))
     assert replaced is (chars == RESULT_CHARS) and (len(compacted) < 62) is (chars != RESULT_CHARS)
     compacted.append({"role": "user", "content": "Where is recordApplied?"})
