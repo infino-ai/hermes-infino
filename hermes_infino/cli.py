@@ -845,7 +845,6 @@ def _logout(args) -> int:
         try:
             console.revoke_key(key_id)
             say(f"Revoked {name}: it stops working within a minute.")
-            _revoke_replaced(console, creds)
         except InfinoError as e:
             if e.status != 404:
                 raise
@@ -853,6 +852,9 @@ def _logout(args) -> int:
             say(f"{name} was not found under this account: it was revoked already, or it belongs to another "
                 "account. Check it in the Infino console.", err=True)
             revoke = False
+        # Whatever became of the current key (a logout stopped part way revoked it
+        # already): the sign-in stays saved until the keys it replaced are revoked.
+        _revoke_replaced(console, creds)
     config.remove_credentials()
     say(f"Signed out of {current.url}. What this machine keeps stays here ({config.state_dir()}), and anything "
         "not in the cloud yet goes up when you sign in again. A running Hermes keeps everything on this machine "

@@ -894,6 +894,40 @@ def test_logout_does_not_mind_a_replaced_key_gone_already(home, platform, tmp_pa
     assert platform.minted == {} and config.read_credentials(tmp_path) == {}
 
 
+def test_a_logout_stopped_while_revoking_a_replaced_key_finishes_when_run_again(home, platform, tmp_path, terminal,
+                                                                               monkeypatch, capsys):
+    creds = signed_in_with_account(platform, terminal)
+    old_id = cli.key_id_of(creds["api_key"])
+    assert run("rotate") == 0
+    revoke = cli.Console.revoke_key
+
+    def fails_on_the_replaced_key(console, key_id):
+        if key_id == old_id:
+            raise cli.InfinoError(500, "try again")
+        revoke(console, key_id)
+    monkeypatch.setattr(cli.Console, "revoke_key", fails_on_the_replaced_key)
+    terminal("")
+    assert run("logout") == 1
+    # The current key is gone, the replaced one still works: the sign-in that names it stays.
+    assert set(platform.minted) == {old_id} and config.read_credentials(tmp_path)[cli.REPLACED_KEYS] == [old_id]
+    monkeypatch.setattr(cli.Console, "revoke_key", revoke)
+    terminal("")
+    assert run("logout") == 0  # the current key is a 404 now
+    assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+    assert "the key `rotate` replaced" in capsys.readouterr().out
+
+
+def test_logout_revokes_the_replaced_keys_of_a_key_revoked_in_the_console(home, platform, tmp_path, terminal, capsys):
+    signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0
+    del platform.minted[cli.key_id_of(config.read_credentials(tmp_path)["api_key"])]  # revoked in the console
+    assert len(platform.minted) == 1  # the replaced key, in its grace window
+    terminal("")
+    assert run("logout") == 0
+    assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+    assert "not found under this account" in capsys.readouterr().err
+
+
 def test_rotate_now_leaves_nothing_for_logout_to_revoke(home, platform, tmp_path, terminal):
     signed_in_with_account(platform, terminal)
     assert run("rotate", "--now") == 0
