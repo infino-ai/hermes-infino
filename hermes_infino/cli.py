@@ -815,10 +815,10 @@ def _logout(args) -> int:
     key_id = key_id_of(current.api_key)
     name = creds.get("key_name") or "the key"
     revoke = False
-    if not args.keep_key and key_id:
-        revoke = bool(args.email) or (_at_terminal() and _ask_yes(
+    if not args.keep_key and key_id and _at_terminal():
+        revoke = bool(args.email) or _ask_yes(
             f"Revoke {name} on the platform too, so it no longer works? This asks for your Infino password. "
-            "[Y/n] "))
+            "[Y/n] ")
     if revoke:
         console = Console(current.url)
         if _account_session(console, args.email or creds.get("email", "")) is None:

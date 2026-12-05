@@ -718,11 +718,16 @@ def test_logout_keep_key_leaves_it_working(home, platform, tmp_path, terminal, c
     assert "still works" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("email", [[], ["--email", EMAIL]])
 def test_logout_without_a_terminal_signs_out_and_says_the_key_still_works(home, platform, tmp_path, terminal,
-                                                                          monkeypatch, capsys):
+                                                                          monkeypatch, capsys, email):
     signed_in_with_account(platform, terminal)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    assert run("logout") == 0
+
+    def no_one_to_ask(_q):
+        raise AssertionError("asked for a password with no terminal")
+    monkeypatch.setattr(cli.getpass, "getpass", no_one_to_ask)
+    assert run("logout", *email) == 0
     assert config.read_credentials(tmp_path) == {} and len(platform.minted) == 1
     assert "still works" in capsys.readouterr().out
 
