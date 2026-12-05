@@ -1,11 +1,12 @@
 """A long session replayed through the context engine one request at a time, as
 Hermes would send it, checked for what Hermes and the providers rely on:
 
-- every request is the system prompt, the ask with what Infino returned under
-  it, and the current step as Hermes built it;
-- each call in a request still has its result, under its id;
-- each request starts as the one before did up to the ask's own text, so the
-  provider's cache covers the system prompt and the ask;
+- every request keeps Hermes's messages, roles, order and call ids: the
+  prompt, the task and every assistant message go unchanged, the current
+  step's results go whole, an older result is whole or a line, and the
+  request ends with what Infino returned;
+- each request starts as the one before did, except when the turn has grown
+  by another ELIDE_STEP_CHARS, so the provider's prompt cache holds;
 - Hermes's own converters turn every request into a valid Anthropic and
   Responses request: each tool_use / function_call keeps its result.
 """
@@ -78,33 +79,34 @@ def text(m: dict) -> str:
     return context._text(m.get("content"))
 
 
-def last_assistant(messages: list[dict]) -> int:
-    return max(i for i, m in enumerate(messages) if m["role"] == "assistant")
-
-
-def test_every_request_is_the_prompt_the_ask_and_the_current_step():
+def test_every_request_keeps_hermes_messages_and_ends_with_what_infino_returned():
     selected = 0
     for built, sent in replay():
         if sent is built:
             continue
         selected += 1
-        assert sent[0] == built[0]
-        assert text(sent[1]).startswith(text(built[1]) + "\n\n" + context.CONTEXT_MARK)
-        assert text(sent[1]).endswith("\n" + RANKED)
-        assert sent[2:] == built[last_assistant(built):]
-        # Each call's result is still right after its call, under its id.
-        ids = {c["id"] for m in sent if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
-        assert ids == {m["tool_call_id"] for m in sent if m["role"] == "tool"}
-    assert selected == STEPS - 1  # every request after the first
+        assert len(sent) == len(built) + 1
+        for b, s in zip(built, sent):
+            assert s["role"] == b["role"] and s.get("tool_call_id") == b.get("tool_call_id")
+            if b["role"] != "tool":
+                assert s == b  # prompt, task and assistant steps (with their calls) go unchanged
+            else:
+                assert s == b or text(s).startswith(context.ELIDED_MARK)
+        for i in range(context._current(built), len(built)):
+            assert sent[i] == built[i]  # the current step's results go whole
+        assert sent[-1]["role"] == "user" and text(sent[-1]).startswith(context.CONTEXT_MARK)
+        assert text(sent[-1]).endswith("\n" + RANKED)
+    assert STEPS // 3 < selected < STEPS  # the turn goes whole until it is large
 
 
 def test_each_request_starts_as_the_one_before_did():
-    """The system prompt and the ask's own text open every request, so the
-    provider's prompt cache covers them."""
     pairs = replay()
-    for (_, prev), (built, sent) in zip(pairs[1:], pairs[2:]):
-        assert sent[0] == prev[0]
-        assert text(sent[1]).startswith(text(built[1]))
+    moved = 0
+    for (prev_built, prev), (_, sent) in zip(pairs, pairs[1:]):
+        if prev is prev_built or sent[:len(prev_built)] != prev[:len(prev_built)]:
+            moved += prev is not prev_built
+    assert moved <= 1 + sum(len(text(m)) for m in session(STEPS)) // context.ELIDE_STEP_CHARS
+    assert moved < STEPS // 5
 
 
 def test_hermes_converts_every_request_for_anthropic():
