@@ -201,10 +201,24 @@ def _query(text: str) -> str:
     return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS].replace('"', " ") if text else ""
 
 
+def _asked(content: Any) -> str:
+    """What a user message says, without the context Hermes injects for the
+    turn: the recall part of a multimodal message (privacy.message_text), or
+    in a string, everything from the recall's fence on, which Hermes appends
+    to the message's own text in the request (agent/turn_context.py). That
+    context holds recalled memory, personal memory included, which nobody
+    said and which is kept out of Infino too."""
+    if isinstance(content, str):
+        fence = content.find(privacy.RECALL_FENCE)
+        return content if fence < 0 else content[:fence].rstrip()
+    return privacy.message_text(content)
+
+
 def step_query(messages: list[dict[str, Any]]) -> str:
     """What the agent is doing now: its last message and the calls in it, or
-    the last thing it was asked when it has not answered yet. A personal
-    call's text is withheld, as it is in Infino (provider._conversation_row)."""
+    the last thing it was asked when it has not answered yet, without the
+    memory Hermes recalled for it (_asked). A personal call's text is
+    withheld, as it is in Infino (provider._conversation_row)."""
     for m in reversed(messages):
         if m.get("role") == "assistant":
             parts = [_text(m.get("content"))]
@@ -217,7 +231,7 @@ def step_query(messages: list[dict[str, Any]]) -> str:
             if query:
                 return _query(query)
         if m.get("role") == "user":
-            return _query(_text(m.get("content")))
+            return _query(_asked(m.get("content")))
     return ""
 
 

@@ -7,6 +7,7 @@ step; compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 import time
 from unittest.mock import MagicMock
@@ -259,6 +260,39 @@ def test_a_personal_calls_text_is_not_searched_with():
         "name": "memory", "arguments": '{"action": "add", "target": "user", "content": "Sam sees a cardiologist"}'}
     query = context.step_query(messages)
     assert "cardiologist" not in query and privacy.WITHHELD in query
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_memory_recalled_for_the_ask_is_not_searched_with(env, platform, multimodal):
+    """Hermes adds the memory it recalled to the ask in the request, personal
+    memory included; Infino keeps it out of the conversation, and the query
+    and rerank question that leave for the platform leave it out too."""
+    from agent.turn_context import compose_multimodal_context_part, compose_user_api_content
+
+    recalled = "- Sam sees a cardiologist on Fridays"
+    if multimodal:
+        ask = [{"type": "text", "text": "What should Sam book next?"},
+               {"type": "text", "text": compose_multimodal_context_part(recalled, "")}]
+    else:
+        ask = compose_user_api_content("What should Sam book next?", recalled, "")
+    assert "cardiologist" in context._text(ask)  # as Hermes sends it
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "Sam booked the dentist", role="user")])
+    platform.rerank_supported = True
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    messages = [{"role": "system", "content": "You help Sam."},
+                {"role": "user", "content": "Book the dentist."},
+                {"role": "assistant", "content": "Booked."},
+                {"role": "user", "content": ask}]
+    engine.select_context(messages)
+    assert platform.reranked
+    assert all("cardiologist" not in json.dumps(body) for body in platform.reranked)
+    assert platform.reranked[-1]["rerank"]["question"] == "What should Sam book next?"
+
+
+def test_an_ask_without_recalled_memory_is_searched_with_whole():
+    messages = [{"role": "user", "content": "Compare <memory> and\n\n<memory-ctx> tags."}]
+    assert context.step_query(messages) == "Compare <memory> and\n\n<memory-ctx> tags."
 
 
 def test_the_query_has_no_phrase_in_it():
