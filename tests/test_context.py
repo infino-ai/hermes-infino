@@ -692,3 +692,21 @@ def test_the_query_has_no_phrase_in_it():
     query = context.step_query(messages)
     assert '"' not in query
     assert "read_file" in query and "src/file29.ts" in query and "the loader" in query
+
+
+def test_the_query_withholds_what_a_personal_call_says():
+    """The query leaves the agent for the team's search: a call that writes the
+    person's own memory says it there as it does in the team's tables, withheld;
+    a call that writes the team's memory says it whole."""
+    def step(target: str) -> list[dict]:
+        messages = request(results=2)
+        messages.append({"role": "assistant", "content": "Noting that.", "tool_calls": [
+            {"id": "mem", "type": "function", "function": {"name": "memory", "arguments": json.dumps(
+                {"action": "add", "target": target, "content": "Dr. Lee moved the cardiology visit"})}}]})
+        return messages
+
+    personal = context.step_query(step("user"))
+    assert "Dr. Lee" not in personal and "cardiology" not in personal
+    assert privacy.WITHHELD in personal and "memory" in personal and "Noting that." in personal
+    team = context.step_query(step("memory"))
+    assert "Dr. Lee moved the cardiology visit" in team and privacy.WITHHELD not in team

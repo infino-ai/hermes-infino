@@ -62,7 +62,7 @@ from typing import Any, Callable, Optional
 from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
 
-from . import backend, chats, config, tables
+from . import backend, chats, config, privacy, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .traces import scrub
 
@@ -188,7 +188,8 @@ def step_query(messages: list[dict[str, Any]]) -> str:
             parts = [_text(m.get("content"))]
             for call in m.get("tool_calls") or ():
                 fn = (call or {}).get("function") or {}
-                args = fn.get("arguments", "")
+                # a personal call's text stays here, as it does from Infino (provider._conversation_row)
+                args = privacy.withhold(str(fn.get("name", "")), fn.get("arguments", ""))
                 parts.append(f"{fn.get('name', '')} {args if isinstance(args, str) else json.dumps(args)}")
             query = " ".join(p for p in parts if p).strip()
             if query:
