@@ -1,7 +1,9 @@
 """A small client for the Infino platform's data API.
 
 Only the routes the plugin uses: create a database and its tables, append
-rows, recall memory, delete, and request a free account. The agent's own
+rows, recall memory, delete, and request a free account; and the console's
+routes `hermes infino login`, `logout` and `rotate` use with a person's
+session (Console): sign in, sign up, and mint, rotate and revoke keys. The agent's own
 retrieval is the Infino MCP server, not this. Standard library
 only: the cloud needs nothing beyond Python itself.
 
@@ -404,6 +406,135 @@ def request_trial(url: str, database: str, timeout: float = REQUEST_TIMEOUT_S) -
     if not isinstance(out, dict) or not out.get("api_key"):
         raise InfinoError(0, f"no api_key in the trial response: {str(out)[:200]}")
     return out
+
+
+# -- the console's routes: a person's session, and the keys it mints ----------
+
+# The cookie a password sign-in sets; its value is the session, which tooling
+# sends back on SESSION_HEADER (a header needs no CSRF proof, a cookie does).
+SESSION_COOKIE = "infino_session"
+SESSION_HEADER = "X-Session-Token"
+# An API key: `inf_<key id>_<secret>`. The key id names it on the key routes.
+KEY_PREFIX = "inf"
+# What a key a sign-in mints may do: read and write rows, and make its
+# databases and their tables (the personal database, the team's tables on the
+# first sync). `manage` is also what drops a table or a database.
+SIGN_IN_CAPABILITIES = ("read", "write", "manage")
+# The answer of a key route whose account changed under it: retried.
+CONCURRENT_CHANGE = 412
+# The characters a database pattern must escape to name one database exactly.
+_PATTERN_SPECIAL = set("\\.+*?()|[]{}^$")
+
+
+def key_id_of(api_key: str) -> str:
+    """The id of an Infino API key (`inf_<id>_<secret>`), which the key routes
+    name it by; "" for a key of another shape."""
+    parts = api_key.strip().split("_")
+    if len(parts) == 3 and parts[0] == KEY_PREFIX and parts[1] and parts[2]:
+        return parts[1]
+    return ""
+
+
+def exact_databases(*names: str) -> str:
+    """A key's database pattern that matches exactly these databases. The
+    platform anchors a pattern itself, so `a|b` matches `a` and `b` only."""
+    return "|".join("".join("\\" + c if c in _PATTERN_SPECIAL else c for c in n) for n in names if n)
+
+
+class Console:
+    """The platform's console routes, which take a person's session instead
+    of an API key: a password sign-in, a sign-up, and the account's keys
+    (mint, list, rotate, revoke). `hermes infino login`, `logout` and
+    `rotate` use them; the plugin's own traffic never does."""
+
+    def __init__(self, url: str = DEFAULT_URL, timeout: float = REQUEST_TIMEOUT_S):
+        self._url = url.rstrip("/")
+        self._timeout = timeout
+        self.session = ""
+
+    def auth_config(self) -> dict:
+        """Which ways of signing in the platform offers (no session needed)."""
+        out = self._request("GET", "/v1/auth/config")[0]
+        return out if isinstance(out, dict) else {}
+
+    def password_offered(self) -> bool:
+        """Whether this platform takes an email and password; False when it
+        cannot say (an older platform answers 404)."""
+        try:
+            password = self.auth_config().get("password")
+        except InfinoError:
+            return False
+        return isinstance(password, dict) and bool(password.get("enabled"))
+
+    def sign_in(self, email: str, password: str) -> None:
+        """Sign in with an email and password; the session is kept on this
+        object. 401: a wrong email or password; 404: not offered here; 429:
+        too many failed attempts."""
+        _, headers, _ = self._request("POST", "/v1/login/password", body={"email": email, "password": password})
+        for header in headers.get_all("Set-Cookie") or []:
+            name, _, rest = header.partition("=")
+            if name.strip() == SESSION_COOKIE:
+                self.session = rest.split(";", 1)[0].strip()
+        if not self.session:
+            raise InfinoError(0, "the platform signed you in but sent no session")
+
+    def sign_up(self, email: str, password: Optional[str] = None) -> int:
+        """Ask for a new account for `email`. 202: a mail with a link is on
+        its way (the password is chosen there); 201: the account was made
+        with `password` (a platform that does not verify addresses)."""
+        body: dict = {"email": email}
+        if password is not None:
+            body["password"] = password
+        return self._request("POST", "/v1/signup", body=body)[2]
+
+    def whoami(self) -> dict:
+        out = self._request("GET", "/v1/whoami")[0]
+        return out if isinstance(out, dict) else {}
+
+    def mint_key(self, name: str, capabilities: tuple[str, ...], db_pattern: str) -> str:
+        out = self._request("POST", "/v1/keys", body={"name": name, "capabilities": list(capabilities),
+                                                       "db_pattern": db_pattern})[0]
+        return str(out["api_key"])
+
+    def keys(self) -> list[dict]:
+        out = self._request("GET", "/v1/keys")[0]
+        return list(out.get("keys", [])) if isinstance(out, dict) else []
+
+    def rotate_key(self, key_id: str) -> str:
+        """A new key with the old one's name and reach; the old one keeps
+        working for the platform's grace window (a day), then expires."""
+        out = self._request("POST", f"/v1/keys/{_q(key_id)}/rotate")[0]
+        return str(out["api_key"])
+
+    def revoke_key(self, key_id: str) -> None:
+        self._request("DELETE", f"/v1/keys/{_q(key_id)}")
+
+    def _request(self, method: str, path: str, body: Optional[dict] = None) -> tuple[Any, Any, int]:
+        """(the JSON answer, its headers, its status); a refusal raises
+        InfinoError with the platform's message."""
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if self.session:
+            headers[SESSION_HEADER] = self.session
+        for attempt in range(MAX_RETRIES + 1):
+            req = urllib.request.Request(self._url + path, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                    raw = resp.read()
+                    return (json.loads(raw) if raw else {}), resp.headers, resp.status
+            except urllib.error.HTTPError as e:
+                message = e.read().decode("utf-8", "replace")
+                try:
+                    message = str(json.loads(message).get("error") or message)
+                except (ValueError, AttributeError):
+                    pass
+                if e.code == CONCURRENT_CHANGE and attempt < MAX_RETRIES:
+                    time.sleep(DEFAULT_RETRY_AFTER_S)
+                    continue
+                raise InfinoError(e.code, message) from None
+        raise AssertionError("unreachable")
 
 
 def is_load_of(record: dict, prefix: str) -> bool:

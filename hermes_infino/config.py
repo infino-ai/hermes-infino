@@ -276,6 +276,16 @@ def write_credentials(creds: dict, home_dir: Optional[Path] = None) -> Path:
     return path
 
 
+def remove_credentials(home_dir: Optional[Path] = None) -> bool:
+    """Remove the profile's sign-in; whether there was one."""
+    path = credentials_path(home_dir)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str
