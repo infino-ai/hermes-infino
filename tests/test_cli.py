@@ -875,6 +875,31 @@ def test_rotate_now_revokes_the_old_key(home, platform, tmp_path, terminal):
     assert cli.key_id_of(creds["api_key"]) not in platform.minted and len(platform.minted) == 1
 
 
+def test_logout_also_revokes_the_keys_rotate_left_working(home, platform, tmp_path, terminal, capsys):
+    signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0 and run("rotate") == 0  # two keys in their grace window, and the current one
+    assert len(platform.minted) == 3
+    terminal("")  # yes, revoke (the default)
+    assert run("logout") == 0
+    assert platform.minted == {}  # none of this sign-in's keys works any more
+    assert "the keys `rotate` replaced" in capsys.readouterr().out
+
+
+def test_logout_does_not_mind_a_replaced_key_gone_already(home, platform, tmp_path, terminal):
+    creds = signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0
+    del platform.minted[cli.key_id_of(creds["api_key"])]  # expired, or revoked in the console
+    terminal("")
+    assert run("logout") == 0
+    assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+
+
+def test_rotate_now_leaves_nothing_for_logout_to_revoke(home, platform, tmp_path, terminal):
+    signed_in_with_account(platform, terminal)
+    assert run("rotate", "--now") == 0
+    assert cli.REPLACED_KEYS not in config.read_credentials(tmp_path)
+
+
 def test_rotate_without_a_terminal_changes_nothing(home, platform, tmp_path, terminal, monkeypatch, capsys):
     creds = signed_in_with_account(platform, terminal)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))

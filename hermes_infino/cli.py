@@ -124,6 +124,9 @@ ADD_PERSONAL_DATABASE = (f"To have a personal database without signing in again,
                          f"`hermes config set {config.PERSONAL_DB_ENV} <name>`. The next sync makes it (a database "
                          f"of that name that exists already is used as it is), and a running Hermes uses it once it "
                          f"restarts.")
+# The sign-in's field listing the ids of keys `rotate` replaced but left
+# working through the platform's grace window.
+REPLACED_KEYS = "replaced_key_ids"
 # What a refusal before anything happened ends with.
 NOTHING_SENT = "Nothing was created or sent."
 
@@ -842,6 +845,7 @@ def _logout(args) -> int:
         try:
             console.revoke_key(key_id)
             say(f"Revoked {name}: it stops working within a minute.")
+            _revoke_replaced(console, creds)
         except InfinoError as e:
             if e.status != 404:
                 raise
@@ -857,6 +861,22 @@ def _logout(args) -> int:
         say("The key still works on the platform: revoke it in the Infino console, or sign in again and out with "
             "`hermes infino logout`.")
     return 0
+
+
+def _revoke_replaced(console: Console, creds: dict) -> None:
+    """Revoke the keys `rotate` replaced here that still work out their grace
+    window, so signing out leaves no key of this sign-in working. One gone
+    already (expired, or revoked in the console) is fine."""
+    replaced = creds.get(REPLACED_KEYS, [])
+    for old_id in replaced:
+        try:
+            console.revoke_key(old_id)
+        except InfinoError as e:
+            if e.status != 404:
+                raise
+    if replaced:
+        say(f"Revoked the key{'s' if len(replaced) > 1 else ''} `rotate` replaced, which "
+            f"{'were' if len(replaced) > 1 else 'was'} still in the platform's grace window.")
 
 
 def _ask_yes(question: str) -> bool:
@@ -895,6 +915,8 @@ def _rotate(args) -> int:
             "(`hermes infino logout`) and in again.", err=True)
         return 1
     creds["api_key"] = new_key
+    if not args.now:  # it works a day longer: `logout` revokes it with the current one
+        creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
     config.write_credentials(creds)
     say(f"Rotated {creds.get('key_name') or 'the key'}: the new key is in {config.credentials_path()}, with the "
         "same name and reach. A running Hermes uses it within half a minute.")
