@@ -348,6 +348,51 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     assert searched(platform) == {TEAM_DB}  # hybrid, refused for a keyword-only table, then keyword
 
 
+def test_a_ranked_searchs_unrelated_400_does_not_turn_vector_search_off(env, platform):
+    """A ranked search's 400 about the query, not the vector leg, is its own
+    refusal: the next search still runs hybrid."""
+    platform.databases.setdefault(TEAM_DB, {})[tables.CONVERSATIONS] = [
+        found_row(4, "recordApplied writes the record after the load")]
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = tables.CONVERSATIONS_SCHEMA
+    platform.rerank_supported = True
+    platform.rerank_statuses = [400]  # "scripted": nothing about vectors
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    assert engine._search("recordApplied", SESSION)  # the ranked 400: keyword fallback
+    assert not engine._keyword_only
+    engine._search("recordApplied", SESSION)
+    assert "vector_field" in platform.reranked[-1]  # the hybrid leg, not the keyword fallback
+
+
+class RefusingClient:
+    """A client whose first request is refused with `error`, then answers."""
+
+    def __init__(self, error):
+        self.error, self.asked = error, 0
+
+    def query_sql(self, *args, **kwargs):
+        self.asked += 1
+        if self.asked == 1:
+            raise self.error
+        return []
+
+
+@pytest.mark.parametrize("rank, status, message, keyword_only", [
+    (True, 400, "scripted", False),             # the ranked search's own refusal
+    (False, 400, "scripted", False),            # a 400 about the query
+    (False, 400, "no column embedding", True),  # the vector leg named
+    (False, 403, "forbidden", True),
+])
+def test_only_the_plain_searchs_vector_refusal_turns_keyword_only(monkeypatch, rank, status, message,
+                                                                 keyword_only):
+    from hermes_infino.client import InfinoError
+
+    monkeypatch.setattr(context, "_client", lambda s, deadline, client=RefusingClient(InfinoError(status, message)): client)
+    engine = InfinoContextEngine()
+    engine._ranked(MagicMock(), TEAM_DB, "recordApplied", (SESSION,), rank=rank, deadline=time.monotonic() + 5)
+    assert engine._keyword_only is keyword_only
+
+
 def test_a_statement_naming_a_column_the_table_lacks_is_refused(env, platform):
     """As the platform refuses it: the fake checks a statement's columns
     against the table's, so a search the real table would refuse fails here too."""

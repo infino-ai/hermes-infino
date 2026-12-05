@@ -74,6 +74,16 @@ RECALL_BUDGET_S = 6.0
 NO_VECTOR_STATUSES = (400, 403, 503)
 # Words in a 400 that say it is the vector leg, not the query, that failed.
 NO_VECTOR_WORDS = ("embedding", "vector")
+
+
+def vector_leg_refused(error: InfinoError) -> bool:
+    """Whether a plain search's refusal says the table cannot run the vector
+    leg: a 403 holds for the table; a 400 only when it names the vector leg
+    (any other 400 is about this query)."""
+    return error.status == 403 or (error.status == 400
+                                   and any(w in error.message.lower() for w in NO_VECTOR_WORDS))
+
+
 # Threads for cloud searches, shared by every recall of the process.
 CLOUD_SEARCH_THREADS = 8
 
@@ -253,7 +263,7 @@ class Recaller:
                             e.status)
                 # 403 holds for the table; a 400 only when it names the vector
                 # leg (any other 400 is about this query); 503 is transient.
-                if e.status == 403 or (e.status == 400 and any(w in e.message.lower() for w in NO_VECTOR_WORDS)):
+                if vector_leg_refused(e):
                     self._keyword_only.add((database, table))
         try:
             return self._cloud.query_sql(database, search_sql(table, query, k, projection, where),

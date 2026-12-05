@@ -58,6 +58,7 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 
 from . import backend, chats, config, privacy, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
+from .recall import NO_VECTOR_STATUSES, vector_leg_refused
 from .traces import scrub
 
 logger = logging.getLogger(__name__)
@@ -93,9 +94,6 @@ SEARCH_TIMEOUT_S = 5.0
 # Every one a column of `conversations` as this version makes it (tables.py).
 FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "content", "tool_name", "tool_args", "tool_result",
                  "score"]
-# Statuses a hybrid search answers when the table cannot be searched by vector
-# (keyword-only conversations): from then on the engine searches by keyword.
-NO_VECTOR_STATUSES = (400, 403)
 
 # How a user message Hermes adds when a correction interrupts the agent's
 # reply begins, in the request (its `content`) and in the history (its
@@ -511,7 +509,11 @@ class InfinoContextEngine(ContextEngine):
                         raise
                     if e.status not in NO_VECTOR_STATUSES:
                         raise
-                    self._keyword_only = True  # conversations without an embedding column
+                    # Only the plain search tells whether the table's vector
+                    # leg works: a ranked search's refusal may be about the
+                    # triage pass, not the vector leg.
+                    if not rank and vector_leg_refused(e):
+                        self._keyword_only = True  # conversations without an embedding column
             return _client(s, deadline).query_sql(
                 database, search_sql(query, sessions, vector=False), rerank=question, k=SEARCH_K)
         except InfinoError as e:
