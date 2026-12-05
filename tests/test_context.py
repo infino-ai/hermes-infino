@@ -138,8 +138,9 @@ def test_what_infino_returned_goes_best_first_each_once_within_the_budget():
     assert "[message 7, part 3: what read_file returned]\nsecond" in block
 
 
-def test_what_the_request_carries_already_is_not_carried_twice():
-    messages = [
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_what_the_request_carries_already_is_not_carried_twice(multimodal):
+    messages: list[dict] = [
         {"role": "system", "content": "carried"},
         {"role": "user", "content": "Review PR 144."},
         {"role": "assistant", "content": "Reviewed."},
@@ -151,9 +152,15 @@ def test_what_the_request_carries_already_is_not_carried_twice():
     assert "\nnew" in block and "\nno" in block and "\ncarried" not in block
 
     ask = "Book the dentist."
-    from agent.turn_context import compose_user_api_content
-    ask_content = compose_user_api_content(ask, "- Sam sees a cardiologist on Fridays", "")
-    assert isinstance(ask_content, str)
+    recalled = "- Sam sees a cardiologist on Fridays"
+    from agent.turn_context import compose_multimodal_context_part, compose_user_api_content
+    if multimodal:
+        ask_content = [{"type": "text", "text": ask},
+                       {"type": "text", "text": compose_multimodal_context_part(recalled, "")}]
+    else:
+        ask_content = compose_user_api_content(ask, recalled, "")
+        assert isinstance(ask_content, str)
+    assert "cardiologist" in context._text(ask_content)
     messages[-1] = {**messages[-1], "content": ask_content}
     out = context.select(messages, SESSION,
                          answer(found_row(7, ask, role="user"), found_row(8, "new")))
