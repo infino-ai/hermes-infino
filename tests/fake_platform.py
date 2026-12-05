@@ -36,6 +36,8 @@ NO_EMBEDDING_SERVER = ('schema field "embedding" of type "embedding" needs an em
 OVER_BUDGET = "append error: over budget: the connection's memory budget is spent"
 # Rows a reranked search reads before grading: the deployment's triage pool.
 RERANK_POOL = 1_000
+# The routes that take a person's session (X-Session-Token), not an API key.
+CONSOLE_ROUTES = ("/v1/auth/", "/v1/login", "/v1/signup", "/v1/whoami", "/v1/keys")
 
 
 class FakePlatform:
@@ -72,6 +74,18 @@ class FakePlatform:
         self.trial_status = None       # /v1/trial answers this status (501: no free accounts; 409: one per network)
         self.trial_without_key = False  # /v1/trial answers 200 with no api_key
         self.valid_keys = None         # a set: any other bearer key answers 401
+        # The console: accounts by email ({"password", "user_id"}), the sessions
+        # a password sign-in gave out, and the keys minted, by key id, each
+        # {"api_key", "name", "capabilities", "db_pattern", "status"}.
+        self.accounts: dict[str, dict] = {}
+        self.sessions: dict[str, str] = {}
+        self.minted: dict[str, dict] = {}
+        self.password_enabled = True   # /v1/auth/config offers a password sign-in
+        self.auth_config_status = None  # /v1/auth/config answers this status (404: an older platform)
+        self.verify_email = True       # a sign-up mails a link (202), else it makes the account now (201)
+        self.signups: list[str] = []   # each address a sign-up was asked for
+        self.mint_status = None        # minting a key answers this status (402, 403)
+        self.wrong_passwords = 0       # failed password sign-ins
         # Load jobs: uploads kept by their prefix, each load's (db, table, rows),
         # and each table's load record, as GET /v1/hydrate/{db}?table= answers it.
         self.uploads: dict[str, bytes] = {}
@@ -89,6 +103,7 @@ class FakePlatform:
         self.stale_load_reads = 0      # next N record reads answer an earlier load's record
         self.keys_seen: list[str] = []  # the bearer key of every request
         self.user_agents: list[str] = []  # the User-Agent of every request
+        self._bearer = ""              # the key of the POST being routed
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
@@ -126,6 +141,8 @@ class FakePlatform:
                 # A worker's error is plain text; everything else here is JSON.
                 text = isinstance(body, str)
                 raw = body.encode() if text else json.dumps(body if body is not None else {}).encode()
+                if status == 204:  # no content, as the platform answers a revoke
+                    raw = b""
                 self.send_response(status)
                 self.send_header("Content-Type", "text/plain" if text else "application/json")
                 for k, v in (headers or {}).items():
@@ -143,9 +160,23 @@ class FakePlatform:
                     return True
                 return False
 
+            def _console(self, method: str, body=None) -> bool:
+                """Answer a console route (a session's, not a key's); False for any other."""
+                path = urllib.parse.urlparse(self.path).path
+                if not path.startswith(CONSOLE_ROUTES):
+                    return False
+                fake.requests.append((path, "{}"))
+                fake.user_agents.append(self.headers.get("User-Agent") or "")
+                session = fake.sessions.get(self.headers.get("X-Session-Token") or "")
+                status, out, headers = fake._console(method, path.strip("/").split("/"), body or {}, session)
+                self._send(status, out, headers)
+                return True
+
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
                 with fake._lock:
+                    if self._console("GET"):
+                        return
                     fake.requests.append((parsed.path, "{}"))
                     fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
@@ -153,7 +184,8 @@ class FakePlatform:
                     params = dict(urllib.parse.parse_qsl(parsed.query))
                     parts = parsed.path.strip("/").split("/")
                     if parsed.path == "/v1/databases":
-                        self._send(200, [{"name": n} for n in fake.databases])
+                        key = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+                        self._send(200, [{"name": n} for n in fake.databases if fake.key_reaches(key, n)])
                     elif parts[:2] == ["v1", "hydrate"] and len(parts) == 3:
                         self._send(*fake._load_record(urllib.parse.unquote(parts[2]), params["table"]))
                     else:
@@ -162,6 +194,8 @@ class FakePlatform:
             def do_DELETE(self):
                 parsed = urllib.parse.urlparse(self.path)
                 with fake._lock:
+                    if self._console("DELETE"):
+                        return
                     fake.requests.append((parsed.path, "{}"))
                     fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
@@ -194,14 +228,92 @@ class FakePlatform:
                 if isinstance(body, dict) and body.get("rerank") is not None and fake.rerank_delay_s:
                     time.sleep(fake.rerank_delay_s)  # outside the lock: other requests go on meanwhile
                 with fake._lock:
+                    if self._console("POST", body):
+                        return
                     fake.requests.append((parsed.path, json.dumps(params)))
                     fake.user_agents.append(self.headers.get("User-Agent") or "")
                     if self._refused_key():
                         return
+                    fake._bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
                     status, out, headers = fake._route(parts, params, body)
                 self._send(status, out, headers)
 
         return Handler
+
+    def key_reaches(self, api_key: str, database: str) -> bool:
+        """Whether a key may address `database`: a key minted here only those
+        its pattern matches (anchored, as the platform anchors it)."""
+        for record in self.minted.values():
+            if record["api_key"] == api_key:
+                return re.fullmatch(f"(?:{record['db_pattern']})", database) is not None
+        return True
+
+    def add_account(self, email: str, password: str) -> None:
+        self.accounts[email] = {"password": password, "user_id": f"user-{len(self.accounts) + 1}"}
+
+    def _mint(self, name: str, capabilities: list, db_pattern: str) -> str:
+        key_id = f"{len(self.minted) + 1:016x}"
+        api_key = f"inf_{key_id}_secret{len(self.minted) + 1}"
+        self.minted[key_id] = {"api_key": api_key, "name": name, "capabilities": list(capabilities),
+                               "db_pattern": db_pattern, "status": "active"}
+        if self.valid_keys is not None:
+            self.valid_keys.add(api_key)
+        return api_key
+
+    def _console(self, method: str, parts: list, body: dict, session):
+        route = parts[1:]
+        if route == ["auth", "config"]:
+            if self.auth_config_status is not None:
+                return self.auth_config_status, {"error": "no auth config for you"}, None
+            return 200, {"providers": ["google", "github"], "mail": {"enabled": True},
+                         "password": {"enabled": self.password_enabled, "verify_email": self.verify_email,
+                                      "reset_by_mail": True}}, None
+        if route == ["login", "password"]:
+            if not self.password_enabled:
+                return 404, {"error": "password sign-in is not offered here"}, None
+            account = self.accounts.get(body.get("email", ""))
+            if account is None or account["password"] != body.get("password"):
+                self.wrong_passwords += 1
+                return 401, {"error": "incorrect email or password"}, None
+            token = f"session-{len(self.sessions) + 1}"
+            self.sessions[token] = body["email"]
+            return 200, {"redirect_to": "/"}, {"Set-Cookie": f"infino_session={token}; Path=/; HttpOnly"}
+        if route == ["signup"]:
+            self.signups.append(body["email"])
+            if body["email"] in self.accounts and not self.verify_email:
+                return 409, {"error": "the address already has a password"}, None
+            if self.verify_email:
+                return 202, {"email": body["email"]}, None
+            self.add_account(body["email"], body["password"])
+            return 201, {"redirect_to": "/"}, None
+        if session is None:
+            return 401, {"error": "no valid session"}, None
+        if route == ["whoami"]:
+            return 200, {"email": session, "user_id": self.accounts[session]["user_id"]}, None
+        if route == ["keys"] and method == "GET":
+            return 200, {"keys": [{"id": k, **{f: r[f] for f in ("name", "capabilities", "db_pattern", "status")}}
+                                  for k, r in self.minted.items()]}, None
+        if route == ["keys"] and method == "POST":
+            if self.mint_status is not None:
+                return self.mint_status, {"error": "no key for you"}, None
+            return 200, {"api_key": self._mint(body.get("name", ""), body.get("capabilities") or [],
+                                               body.get("db_pattern") or ".*")}, None
+        if len(route) >= 2 and route[0] == "keys" and route[1] in self.minted:
+            record = self.minted[route[1]]
+            if method == "DELETE" and len(route) == 2:
+                del self.minted[route[1]]
+                if self.valid_keys is not None:
+                    self.valid_keys.discard(record["api_key"])
+                return 204, None, None
+            if method == "POST" and route[2:] == ["rotate"]:
+                if record["status"] == "expiring":
+                    return 409, {"error": "key is already rotated out"}, None
+                record["status"] = "expiring"
+                return 200, {"api_key": self._mint(record["name"], record["capabilities"],
+                                                   record["db_pattern"])}, None
+        if len(route) >= 2 and route[0] == "keys":
+            return 404, {"error": "no such key"}, None
+        return 404, {"error": "no route"}, None
 
     def _route(self, parts, params, body):
         if parts == ["v1", "trial"]:
@@ -221,6 +333,8 @@ class FakePlatform:
                 return 403, {"error": f"this key may not create database {body['name']}"}, None
             if body["name"] in self.databases:
                 return 409, {"error": "exists"}, None
+            if not self.key_reaches(self._bearer, body["name"]):
+                return 403, {"error": "the API key may not address this database"}, None
             self.databases[body["name"]] = {}
             return 200, {}, None
         op, db = parts[1], urllib.parse.unquote(parts[2])
