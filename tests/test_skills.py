@@ -3,7 +3,9 @@ them into a profile."""
 
 from __future__ import annotations
 
+import fcntl
 import json
+import time
 
 import pytest
 
@@ -164,6 +166,80 @@ def test_agents_built_soon_after_reuse_the_load(home, platform, tmp_path):
     before = requests_to(platform, "query_sql")
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
     assert requests_to(platform, "query_sql") == before
+
+
+def wait_for_copy(settings, tmp_path, name: str, timeout_s: float = 10.0) -> bool:
+    copy = skills.cache_root(settings, tmp_path) / name / "SKILL.md"
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if copy.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_skill_published_after_the_load_reaches_a_session_started_a_refresh_later(home, platform, tmp_path,
+                                                                                   monkeypatch):
+    # One process (a gateway, which serves the CLI's sessions too on Hermes
+    # 0.23.6) reuses its load for REFRESH_S; its refresh thread re-reads the
+    # table meanwhile, so a teammate's new skill is in the next session
+    # started a refresh after it was published, and no session waits for it.
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    publish(platform, {"name": "drain-node", "content": "cordon, drain", "author": "savan", "created_ms": 3})
+    assert wait_for_copy(settings, tmp_path, "drain-node"), "the refresh thread wrote the new skill's copy"
+    ctx = Ctx()
+    assert skills.register_team_skills(ctx, settings, home=tmp_path) == ["deploy", "drain-node"]
+    assert ("drain-node", "cordon, drain", "(team skill published by savan)") in ctx.registered
+
+
+def test_agent_builds_inside_the_window_never_ask_the_platform(home, platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 3600.0)  # the refresh thread does not read here
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    before = requests_to(platform, "query_sql")
+    for _ in range(5):
+        assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    assert requests_to(platform, "query_sql") == before
+
+
+def test_an_older_read_never_writes_over_a_newer_copy(home, platform, tmp_path):
+    settings = sign_in(tmp_path, platform)
+    root = skills.cache_root(settings, tmp_path)
+    old_ask = time.time_ns()
+    skills._write_copies(None, root, {"deploy": {"name": "deploy", "content": "v3"}}, time.time_ns(), [])
+    # A read that asked before that write lands after it: its older rows stay out.
+    skills._write_copies(None, root, {"deploy": {"name": "deploy", "content": "v2"}}, old_ask, [])
+    assert (root / "deploy" / "SKILL.md").read_text() == "v3"
+
+
+def test_an_unchanged_copy_is_not_rewritten(home, platform, tmp_path):
+    settings = sign_in(tmp_path, platform)
+    root = skills.cache_root(settings, tmp_path)
+    row = {"deploy": {"name": "deploy", "content": "v2", "description": "Ship it.", "author": "alice"}}
+    skills._write_copies(None, root, row, time.time_ns(), [])
+    written = skills._written_ns(root / "deploy")
+    skills._write_copies(None, root, row, time.time_ns(), [])
+    assert skills._written_ns(root / "deploy") == written
+    assert not list((root / "deploy").glob(".*.tmp")), "no temporary file left behind"
+
+
+def test_a_load_does_not_wait_long_for_a_held_lock(home, platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "LOCK_WAIT_S", 0.2)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)  # the copies exist
+    skills._loaded_at.clear()  # a new process
+    root = skills.cache_root(settings, tmp_path)
+    with open(root.with_suffix(skills.LOCK_SUFFIX), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # another process rewriting the copies
+        started = time.monotonic()
+        assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+        assert time.monotonic() - started < 2.0
+        fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def test_the_load_waits_briefly(home, platform, tmp_path, monkeypatch):
