@@ -375,8 +375,8 @@ def test_recall_does_not_search_a_history_table_its_database_refused(env, platfo
     p2._backend.mirror.sync(wait=True)  # this process learns the table is refused
     searched = []
     real = Recaller._cloud_rows
-    monkeypatch.setattr(Recaller, "_cloud_rows", lambda self, src, q, rerank=False, table=tables.MEMORY: (
-        searched.append(table), real(self, src, q, rerank, table))[1])
+    monkeypatch.setattr(Recaller, "_cloud_rows", lambda self, src, q, rerank=False, table=tables.MEMORY, where="": (
+        searched.append(table), real(self, src, q, rerank, table, where))[1])
     block = p2.prefetch("when is standup")
     assert tables.HISTORY not in searched
     assert "standup is at ten" in block  # this machine's history answers
