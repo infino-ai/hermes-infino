@@ -426,6 +426,13 @@ class FakePlatform:
             return None
         columns, op, table, field, terms, vec, text, floats, k, where = m.groups()
         self.sql_searches.append(db)
+        # The platform refuses a statement naming a column the table lacks.
+        schema = self.schemas.get((db, table))
+        if schema is not None:
+            have = {f["name"] for f in schema} | {"_id", "score"}
+            for c in (c.strip().strip('"') for c in columns.split(",")):
+                if c not in have:
+                    return 400, {"error": f"query error: query: query_sql: Schema error: No field named {c}."}, None
         terms = terms.replace("''", "'")
         search = ({"table_name": table, "text_field": field, "text_query": terms, "mode": "or", "vector_field": vec,
                    **({"vector_text": text} if floats is None else

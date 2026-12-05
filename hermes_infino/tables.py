@@ -144,7 +144,6 @@ CONVERSATIONS_SCHEMA = [
     {"name": "tool_name", "type": "utf8"},      # assistant: the tools it called; tool: the tool that answered
     {"name": "tool_args", "type": "large_utf8"},    # assistant: the calls' arguments, as JSON
     {"name": "tool_result", "type": "large_utf8"},  # tool: what the tool returned
-    {"name": "tool_call_id", "type": "utf8"},   # tool: the id of the call it answers
     {"name": "author", "type": "utf8"},
     {"name": "profile", "type": "utf8"},
     {"name": "platform", "type": "utf8"},
@@ -257,9 +256,8 @@ PERSONAL_TABLES = {t: TEAM_TABLES[t] for t in PERSONAL}
 # an append carries it, typed from its values, with no more than the key's
 # write access, where a schema change takes a key that may manage the
 # database. Rows without one read it as null. `chunk` is carried only by a
-# long message's chunks, so a table without it takes every other row as before;
-# `tool_call_id` by tool results.
-ADDED_BY_APPEND = {CONVERSATIONS: (CHUNK, "tool_call_id")}
+# long message's chunks, so a table without it takes every other row as before.
+ADDED_BY_APPEND = {CONVERSATIONS: (CHUNK,)}
 
 
 def _missing(table: str, schema: list[dict], have: set[str]) -> list[dict]:

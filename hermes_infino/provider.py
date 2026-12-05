@@ -1245,7 +1245,6 @@ class InfinoMemoryProvider(MemoryProvider):
             "tool_name": tool_name,
             "tool_args": _scrubbed(tool_args),
             "tool_result": _scrubbed(tool_result),
-            "tool_call_id": str(m.get("tool_call_id") or "") if role == "tool" else "",
             "author": author if role == "user" else "",
             "profile": self._profile,
             "platform": self._platform,
