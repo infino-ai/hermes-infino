@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import sqlite3
+import sys
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -379,6 +382,51 @@ def test_a_personal_session_without_a_personal_database_is_not_searched(env, pla
     privacy.note_personal(SESSION)
     assert InfinoContextEngine()._search("recordApplied", SESSION) == []
     assert searched(platform) == set()
+
+
+@pytest.fixture
+def installed(home, tmp_path, monkeypatch):
+    """The plugin's directory installed in the profile as Hermes installs it;
+    the modules Hermes's loaders import from it are removed after."""
+    import hermes_cli.plugins
+
+    monkeypatch.setattr(hermes_cli.plugins, "_plugin_managers_by_home", {})
+    shutil.copytree(Path(hermes_infino.__file__).parent, tmp_path / "plugins" / "infino",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    before = set(sys.modules)
+    yield
+    for name in set(sys.modules) - before:
+        if "infino" in name:
+            module = sys.modules.pop(name)
+            if name.endswith(".backend"):
+                module._backends.clear()
+
+
+def test_the_engine_hermes_loads_apart_from_the_provider_searches_where_the_provider_keeps_the_session(
+        env, platform, installed):
+    """Hermes imports the directory twice, once as the memory provider and once
+    as the context engine. A session the provider made personal after the
+    engine's first search (a personal search, here) is searched where its rows
+    go from then on, not in the team's database."""
+    from plugins.context_engine import load_context_engine
+    from plugins.memory import load_memory_provider
+
+    env.setenv("INFINO_PERSONAL_DATABASE", PERSONAL_DB)
+    keyword_conversations(platform, TEAM_DB, [found_row(6, "recordApplied as the team's tables hold it")])
+    keyword_conversations(platform, PERSONAL_DB, [found_row(4, "recordApplied in the person's own tables")])
+    provider = load_memory_provider("infino")
+    engine = load_context_engine("infino")
+    assert provider is not None and engine is not None
+    provider_package = type(provider).__module__.rsplit(".", 1)[0]
+    assert provider_package != type(engine).__module__.rsplit(".", 1)[0]  # two copies of the plugin
+    engine.bind_session_state(session_id=SESSION)
+    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    assert "as the team's tables hold it" in engine.select_context(messages)[-1]["content"]
+    sys.modules[f"{provider_package}.privacy"].note_personal(SESSION)  # as the provider's personal search notes it
+    platform.requests.clear()
+    out = engine.select_context(messages)
+    assert "recordApplied in the person's own tables" in out[-1]["content"]
+    assert searched(platform) == {PERSONAL_DB}
 
 
 def test_hermes_sends_what_the_engine_selects(home):

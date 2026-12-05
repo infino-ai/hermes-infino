@@ -49,10 +49,12 @@ infino` in the profile's config.yaml when the profile has chosen no engine
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
@@ -367,6 +369,32 @@ def ensure_engine() -> None:
         logger.info("infino: context.engine was not set (%s)", e)
 
 
+def _provider_copy() -> tuple[Any, Any]:
+    """The `config` and `backend` modules of the copy of this plugin that
+    Hermes's memory-provider loader imports (plugins.memory,
+    import_provider_module). Hermes imports this directory again for the
+    engine, under a module name of its own, and each copy has its own module
+    state: what the provider notes about a session (privacy.py: a personal
+    search, a personal chat it carries on) and the profile's backend would be
+    the provider's alone, and the engine would search a session the provider
+    keeps personal in the team's database. This copy's own where Hermes's
+    provider of this name is not this directory (the package imported as
+    itself) or cannot be imported.
+    """
+    here = Path(__file__).resolve().parent
+    try:
+        from plugins.memory import find_provider_dir, import_provider_module
+
+        found = find_provider_dir(here.name)
+        if found is not None and found.resolve() == here:
+            package = import_provider_module(here.name).__name__
+            if package != __package__:
+                return (importlib.import_module(f"{package}.config"), importlib.import_module(f"{package}.backend"))
+    except Exception as e:  # the engine still searches, with what this copy knows
+        logger.info("infino: the context engine could not reach the memory provider's copy of the plugin: %s", e)
+    return config, backend
+
+
 def _compacted_from(session_db: Any, session_id: str) -> tuple[str, ...]:
     """The sessions `session_id` carries on from, oldest first, as Hermes's
     store links them (get_compression_lineage): only compaction carries a
@@ -456,11 +484,14 @@ class InfinoContextEngine(ContextEngine):
         the profile is not signed in (the local database only). A personal
         session (decided as its rows are written, from `messages` too) is
         searched in the person's own database, where its rows go; with none,
-        they stay on this machine, and nothing is searched."""
-        s = config.load()
+        they stay on this machine, and nothing is searched. Decided by the
+        memory provider's copy of the plugin, which notes what makes a session
+        personal (_provider_copy)."""
+        settings, backends = _provider_copy()
+        s = settings.load()
         if not s.signed_in:
             return []
-        if backend.for_settings(s).transcript_personal(session, messages):
+        if backends.for_settings(s).transcript_personal(session, messages):
             if not s.personal_database:
                 return []
             database = s.personal_database
