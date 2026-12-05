@@ -1,0 +1,64 @@
+"""install.sh's own checks, run in bash as the installer runs them."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
+# Older than the oldest Node the Infino tools take.
+OLD_NODE = "18.19.0"
+# One they take.
+NEW_NODE = "26.12.1"
+
+
+def fake_node(path: Path, version: str) -> Path:
+    """A `node` that only says its version."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho v{version}\n")
+    path.chmod(0o755)
+    return path
+
+
+def find_node(tmp_path: Path, hermes_home: Path, path_dir: Path) -> str:
+    """What install.sh's `find_node` picks: `<version> <path>`, or `none`."""
+    script = INSTALL_SH.read_text()
+    assert script.rstrip().endswith("\nmain")
+    # Its functions alone: everything but the closing `main`.
+    functions = tmp_path / "install_functions.sh"
+    functions.write_text(script.rstrip()[: -len("main")])
+    # Named in the environment, not as an argument: the script reads its own.
+    env = {**os.environ, "HERMES_HOME": str(hermes_home), "PATH": f"{path_dir}:/usr/bin:/bin",
+           "INSTALL_FUNCTIONS": str(functions)}
+    run = subprocess.run(
+        ["bash", "-c", 'source "$INSTALL_FUNCTIONS"; if find_node; then echo "$NODE_VERSION $NODE"; else echo none; fi'],
+        env=env, capture_output=True, text=True, check=True)
+    return run.stdout.strip()
+
+
+@pytest.mark.parametrize("home", ["home", "home with spaces"])
+def test_hermes_own_node_is_found_wherever_its_home_is(tmp_path, home):
+    hermes_home = tmp_path / home / ".hermes"
+    fake_node(hermes_home / "tools" / "node-20.1.0" / "bin" / "node", "20.1.0")
+    managed = fake_node(hermes_home / "tools" / f"node-{NEW_NODE}" / "bin" / "node", NEW_NODE)
+    on_path = fake_node(tmp_path / "bin" / "node", OLD_NODE).parent
+
+    assert find_node(tmp_path, hermes_home, on_path) == f"{NEW_NODE} {managed}"
+
+
+def test_a_node_too_old_everywhere_is_not_taken(tmp_path):
+    hermes_home = tmp_path / "home with spaces" / ".hermes"
+    fake_node(hermes_home / "tools" / "node-20.1.0" / "bin" / "node", "20.1.0")
+    on_path = fake_node(tmp_path / "bin" / "node", OLD_NODE).parent
+
+    assert find_node(tmp_path, hermes_home, on_path) == "none"
+
+
+def test_the_node_on_path_is_taken_when_hermes_has_none(tmp_path):
+    hermes_home = tmp_path / "home with spaces" / ".hermes"
+    on_path = fake_node(tmp_path / "bin" / "node", NEW_NODE)
+
+    assert find_node(tmp_path, hermes_home, on_path.parent) == f"{NEW_NODE} {on_path}"

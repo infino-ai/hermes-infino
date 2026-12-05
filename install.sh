@@ -228,14 +228,18 @@ ensure_hermes() {
 find_node() {
     NODE=""
     local candidate version
-    # shellcheck disable=SC2012  # Hermes's tool folders have no spaces in their names
-    for candidate in $(ls -d "$HERMES_HOME"/tools/node-*/bin/node 2>/dev/null | sort -r) "$(command -v node 2>/dev/null || true)"; do
+    # One path per line, read whole: $HERMES_HOME may hold spaces.
+    # shellcheck disable=SC2012  # Hermes's tool folders have no newlines in their names
+    while IFS= read -r candidate; do
         [ -n "$candidate" ] && [ -x "$candidate" ] || continue
         version="$(version_of "$("$candidate" --version 2>/dev/null || true)")"
         if [ -n "$version" ] && at_least "$version" "$MIN_NODE"; then
             NODE="$candidate"; NODE_VERSION="$version"; return 0
         fi
-    done
+    done <<EOF
+$(ls -d "$HERMES_HOME"/tools/node-*/bin/node 2>/dev/null | sort -r)
+$(command -v node 2>/dev/null || true)
+EOF
     return 1
 }
 
