@@ -176,7 +176,7 @@ def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS,
     parts = [f"{CONTEXT_MARK}Everything else said and done earlier in this session is in Infino too; "
              f"{_where(session)}.]"]
     room, seen = budget - len(parts[0]), set()
-    whole = {carried} if isinstance(carried, str) else set(carried)
+    whole = set(carried)
     for r in rows:
         key = (r.get("session_id"), r.get("seq"), int(r.get(tables.CHUNK) or 0))
         if key in seen:
