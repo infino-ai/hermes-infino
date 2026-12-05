@@ -150,6 +150,17 @@ def test_what_the_request_carries_already_is_not_carried_twice():
     block = ask_text(out, -1)
     assert "\nnew" in block and "\nno" in block and "\ncarried" not in block
 
+    ask = "Book the dentist."
+    from agent.turn_context import compose_user_api_content
+    ask_content = compose_user_api_content(ask, "- Sam sees a cardiologist on Fridays", "")
+    assert isinstance(ask_content, str)
+    messages[-1] = {**messages[-1], "content": ask_content}
+    out = context.select(messages, SESSION,
+                         answer(found_row(7, ask, role="user"), found_row(8, "new")))
+    assert out is not None
+    block = ask_text(out, -1)
+    assert "\nnew" in block and f"\n{ask}" not in block
+
 
 def test_a_tool_result_carried_in_hermes_wrapped_form_is_not_carried_twice():
     text = "the page's body"

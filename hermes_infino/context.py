@@ -350,7 +350,8 @@ def select(messages: list[dict[str, Any]], session: str = "",
     if not rows:
         return None
     kept = _kept(messages, session, plan)
-    block = context_block(rows, session, carried=[_text(m.get("content")) for m in kept])
+    carried = [_asked(m.get("content")) if m.get("role") == "user" else _text(m.get("content")) for m in kept]
+    block = context_block(rows, session, carried=carried)
     if kept[-1].get("role") == "user":
         return [*kept[:-1], _with_text(kept[-1], block)]
     return [*kept, {"role": "user", "content": block}]
