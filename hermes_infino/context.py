@@ -26,6 +26,10 @@ Once a request is large (ELIDE_FROM_CHARS):
 Hermes's saved history is untouched, so a later request can still carry any
 result whole.
 
+On a gateway the provider writes a turn whole when it ends (provider.py,
+`live_message`), so until then the running turn is in Infino nowhere: from its
+ask on, nothing of it is replaced or left out, by either hook.
+
 The provider caches the start of each request. A step's results are replaced
 on the next step, right where the new request differs from the last one
 anyway, so the cached start holds; what Infino found goes on the last message,
@@ -52,7 +56,7 @@ from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
 
-from . import backend, config, tables
+from . import backend, chats, config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .traces import scrub
 
@@ -92,6 +96,11 @@ FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "tool_name", "tool_a
 # Statuses a hybrid search answers when the table cannot be searched by vector
 # (keyword-only conversations): from then on the engine searches by keyword.
 NO_VECTOR_STATUSES = (400, 403)
+
+# How a user message Hermes adds when a correction interrupts the agent's
+# reply begins, in the request (its `content`) and in the history (its
+# `api_content`; agent/conversation_loop.py). It carries on the running turn.
+CORRECTION_MARK = "[Context from the interrupted assistant response]"
 
 Search = Callable[[str, str], list[dict]]
 
@@ -192,13 +201,33 @@ def _current(messages: list[dict[str, Any]]) -> int:
     return 1 + max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
 
 
-def _replace_results(messages: list[dict[str, Any]], session: str) -> tuple[list[dict[str, Any]], bool]:
-    """`messages` with every tool result before the current step left in
-    Infino; whether any was."""
+def _turn_start(messages: list[dict[str, Any]]) -> int:
+    """Where the running turn starts: its ask, the last user message that is
+    not a correction made while it ran (0 with none)."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") == "user" and not any(
+                _text(m.get(k)).startswith(CORRECTION_MARK) for k in ("content", "api_content")):
+            return i
+    return 0
+
+
+def _held(messages: list[dict[str, Any]], gateway: bool) -> int:
+    """How many of `messages`, from the first, Infino holds already: on a
+    gateway, those before the running turn, which the provider writes whole
+    when it ends (provider.py, `live_message`); elsewhere every one, written
+    as it happened."""
+    return _turn_start(messages) if gateway else len(messages)
+
+
+def _replace_results(messages: list[dict[str, Any]], session: str,
+                     held: int) -> tuple[list[dict[str, Any]], bool]:
+    """`messages` with every tool result before the current step and among
+    the first `held` (those Infino holds) left in Infino; whether any was."""
     calls = _calls(messages)
     out = list(messages)
     replaced = False
-    for i, m in enumerate(messages[: _current(messages)]):
+    for i, m in enumerate(messages[: min(_current(messages), held)]):
         if m.get("role") != "tool":
             continue
         chars = len(_text(m.get("content")))
@@ -211,14 +240,15 @@ def _replace_results(messages: list[dict[str, Any]], session: str) -> tuple[list
 
 
 def select(messages: list[dict[str, Any]], session: str = "",
-           search: Optional[Search] = None) -> Optional[list[dict[str, Any]]]:
+           search: Optional[Search] = None, gateway: bool = False) -> Optional[list[dict[str, Any]]]:
     """The request to send instead of `messages`, or None to send it as it is.
     `session` is the Hermes session the request belongs to; `search(query,
     session)` returns this session's earlier tool results for the query, best
-    first (None: nothing is searched)."""
+    first (None: nothing is searched); `gateway`, whether the session is on a
+    gateway, where the running turn is not in Infino yet (_held)."""
     if _chars(messages) < ELIDE_FROM_CHARS:
         return None
-    out, replaced = _replace_results(messages, session)
+    out, replaced = _replace_results(messages, session, _held(messages, gateway))
     if not replaced:
         return None
     if search is not None and session and out[-1].get("role") in ("tool", "user"):
@@ -245,13 +275,16 @@ def _steps(messages: list[dict[str, Any]], start: int) -> list[tuple[int, int]]:
     return [(b, (bounds[k + 1] if k + 1 < len(bounds) else len(messages))) for k, b in enumerate(bounds)]
 
 
-def fit(messages: list[dict[str, Any]], session: str, budget_chars: int) -> list[dict[str, Any]]:
+def fit(messages: list[dict[str, Any]], session: str, budget_chars: int,
+        gateway: bool = False) -> list[dict[str, Any]]:
     """`messages` with no model call, in `budget_chars` where it can be: every
     result before the current step left in Infino, then, while that is not
     enough, the oldest steps too. The system prompt, the last thing the agent
-    was asked and its current step always stay; a line on the last ask says
-    where the steps left out are."""
-    out, _ = _replace_results(messages, session)
+    was asked and its current step always stay, and on a `gateway` all of the
+    running turn, which is not in Infino yet (_held); a line on the last ask
+    says where the steps left out are."""
+    held = _held(messages, gateway)
+    out, _ = _replace_results(messages, session, held)
     if budget_chars <= 0 or _chars(out) <= budget_chars:
         return out
     head = 0
@@ -259,7 +292,7 @@ def fit(messages: list[dict[str, Any]], session: str, budget_chars: int) -> list
         head += 1
     asks = [i for i, m in enumerate(out) if m.get("role") == "user"]
     ask = asks[-1] if asks else None
-    steps = _steps(out, head)[:-1]  # the current step stays
+    steps = [s for s in _steps(out, head)[:-1] if s[0] < held]  # the current step stays
     drop: set[int] = set()
     over = _chars(out) - budget_chars
     for first, end in steps:
@@ -319,6 +352,8 @@ class InfinoContextEngine(ContextEngine):
         # compacts to a new id, and the earlier results keep the old one.
         self._earlier: tuple[str, ...] = ()
         self._keyword_only = False
+        # The session's platform, as Hermes names it on_session_start.
+        self._platform = ""
 
     @property
     def name(self) -> str:
@@ -330,12 +365,19 @@ class InfinoContextEngine(ContextEngine):
         self._session_id = session_id or ""
 
     def on_session_start(self, session_id: str, **kwargs: Any) -> None:
+        if kwargs.get("platform") is not None:
+            self._platform = str(kwargs["platform"])
         old = str(kwargs.get("old_session_id") or "")
         if kwargs.get("boundary_reason") == "compression" and old and old != session_id:
             self._earlier = (*self._earlier, old)
         elif session_id != self._session_id:
             self._earlier = ()
         self._session_id = session_id or ""
+
+    def _gateway(self) -> bool:
+        """Whether the session is on a gateway, as the provider decides it
+        (provider.py, `_gateway`)."""
+        return self._platform not in chats.OWNER_PLATFORMS
 
     def update_from_response(self, usage: dict[str, Any]) -> None:
         self.last_prompt_tokens = int(usage.get("prompt_tokens") or 0)
@@ -351,7 +393,8 @@ class InfinoContextEngine(ContextEngine):
                  ) -> list[dict[str, Any]]:
         """The session within the model's context, with no model call (fit)."""
         self.compression_count += 1
-        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD) * CHARS_PER_TOKEN)
+        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD) * CHARS_PER_TOKEN,
+                   self._gateway())
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None) -> list[dict]:
         """This session's tool results in Infino for `query`: the search's pool
@@ -401,4 +444,4 @@ class InfinoContextEngine(ContextEngine):
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
         return select(request_messages, self._session_id,
-                      lambda query, session: self._search(query, session, request_messages))
+                      lambda query, session: self._search(query, session, request_messages), self._gateway())

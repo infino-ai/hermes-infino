@@ -22,7 +22,7 @@ from agent.context_engine import ContextEngine
 
 from hermes_infino.context import FOUND_ROWS, MIN_ELIDE_CHARS, InfinoContextEngine
 
-from .helpers import PERSONAL_DB, TEAM_DB
+from .helpers import PERSONAL_DB, TEAM_DB, local_rows, make_manager
 
 SESSION = "20261204_221500_abc123"
 RESULT_CHARS = 30_000  # one file read: 30 results pass ELIDE_FROM_CHARS
@@ -99,6 +99,42 @@ def test_a_new_ask_leaves_every_result_in_infino():
     messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
                                       {"role": "user", "content": "Now fix it."}]
     assert not any(is_whole(c) for c in tool_contents(context.select(messages, SESSION)))
+
+
+def running_turn(results: int = 3) -> list[dict]:
+    """A request whose first turn ended with the agent's reply, then a new
+    ask and `results` steps of the turn that answers it."""
+    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
+                                      {"role": "user", "content": "Now fix it."}]
+    for i in range(results):
+        call = f"fix_{i}"
+        messages.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": call, "type": "function",
+             "function": {"name": "read_file", "arguments": f'{{"path": "src/fix{i}.ts"}}'}}]})
+        messages.append({"role": "tool", "tool_call_id": call, "content": f"fix{i}:" + "x" * RESULT_CHARS})
+    return messages
+
+
+def test_a_gateways_running_turn_stays_whole():
+    """A gateway's turn is written to Infino when it ends, not as it runs:
+    until then its results are in Infino nowhere, so none of them is replaced.
+    The earlier turn's are."""
+    messages = running_turn()
+    out = context.select(messages, SESSION, gateway=True)
+    assert [is_whole(c) for c in tool_contents(out)] == [False] * 30 + [True] * 3
+    # Elsewhere every result is in Infino as it happens: only the current step's stays.
+    assert [is_whole(c) for c in tool_contents(context.select(messages, SESSION))] == [False] * 32 + [True]
+    # A correction made while the turn ran carries the turn on; it starts no new one.
+    corrected = messages[:-2] + [
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "Use the other file.",
+         "api_content": context.CORRECTION_MARK + "\n\nUse the other file."},
+    ] + messages[-2:]
+    assert [is_whole(c) for c in tool_contents(context.select(corrected, SESSION, gateway=True))] == \
+        [False] * 30 + [True] * 3
+    request_form = [{**m, "content": m["api_content"]} if "api_content" in m else m for m in corrected]
+    assert [is_whole(c) for c in tool_contents(context.select(request_form, SESSION, gateway=True))] == \
+        [False] * 30 + [True] * 3
 
 
 def test_a_short_result_stays_whole():
@@ -335,6 +371,32 @@ def test_compaction_leaves_older_steps_in_infino():
     ids = {c["id"] for m in out if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
     assert ids == {m["tool_call_id"] for m in out if m["role"] == "tool"}
     assert engine.compression_count == 1
+
+
+@pytest.mark.parametrize("where", ["telegram", "cli"])
+def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(home, tmp_path, where):
+    """A gateway's provider writes the turn when it ends, from the history
+    Hermes compacted: the turn's results reach Infino whole only if compaction
+    left them so. Elsewhere they were written as they happened."""
+    _, provider = make_manager(tmp_path, platform=where)
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000)
+    engine.bind_session_state(session_id=SESSION)
+    engine.on_session_start(SESSION, platform=where)
+    messages = running_turn()
+    out = engine.compress(messages)
+    whole = [c for c in tool_contents(out) if is_whole(c)]
+    if where == "cli":
+        assert whole == [messages[-1]["content"]]
+        return
+    assert out[-6:] == messages[-6:]  # the turn, as it was
+    assert out[-7]["content"].startswith("Now fix it.")  # its ask, with a line on the steps left in Infino
+    assert len(out) < len(messages)  # the earlier turn's steps are left in Infino
+    provider.sync_turn("Now fix it.", "Fixed.", session_id=SESSION, messages=out[1:])
+    provider._drain()
+    rows = sorted(local_rows(tmp_path, tables.CONVERSATIONS), key=lambda r: r["seq"])
+    stored = [r["tool_result"] for r in rows if r["role"] == "tool"]
+    assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(3)]
 
 
 def test_a_session_within_the_threshold_is_not_compacted():
