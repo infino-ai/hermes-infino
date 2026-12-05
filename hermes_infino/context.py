@@ -163,10 +163,23 @@ def _query(text: str) -> str:
     return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS].replace('"', " ") if text else ""
 
 
+def _said(content: Any) -> str:
+    """A user message's own text, without the context Hermes adds to it for
+    the turn (its recalled memory, personal memory included, and any plugin's
+    context), as Infino keeps it (provider._conversation_row): the history
+    keeps a multimodal message's added context as a part of its own
+    (privacy.message_text) and a string message's beside it, and a request
+    has it after the message's text, from the recall's fence on."""
+    text = privacy.message_text(content)
+    fence = text.find(privacy.RECALL_FENCE)
+    return (text[:fence] if fence >= 0 else text).rstrip()
+
+
 def step_query(messages: list[dict[str, Any]]) -> str:
     """What the agent is doing now: its last message and the calls in it, or
     the last thing it was asked when it has not answered yet. A personal
-    call's text is withheld, as it is in Infino (provider._conversation_row)."""
+    call's text is withheld, and an ask's recalled memory left out, as they
+    are in Infino (provider._conversation_row)."""
     for m in reversed(messages):
         if m.get("role") == "assistant":
             parts = [_text(m.get("content"))]
@@ -179,7 +192,7 @@ def step_query(messages: list[dict[str, Any]]) -> str:
             if query:
                 return _query(query)
         if m.get("role") == "user":
-            return _query(_text(m.get("content")))
+            return _query(_said(m.get("content")))
     return ""
 
 
@@ -240,20 +253,23 @@ def _left_out(layout: tuple[int, int, int]) -> int:
 
 
 def select(messages: list[dict[str, Any]], session: str = "",
-           search: Optional[Search] = None, gateway: bool = False) -> Optional[list[dict[str, Any]]]:
+           search: Optional[Search] = None, gateway: bool = False,
+           said: Optional[list[dict[str, Any]]] = None) -> Optional[list[dict[str, Any]]]:
     """The request to send instead of `messages`, or None to send it as it is:
     the system prompt, the ask with what Infino returned for the current step
     under it, and the current step. `session` is the Hermes session the
     request belongs to; `search(query, session)` is Infino's answer (Search);
-    `gateway`, whether the session is on a gateway (_layout). With nothing to
-    leave out, or no answer (no search, one that failed, or one that found
-    nothing of this session), the request goes as Hermes built it."""
+    `gateway`, whether the session is on a gateway (_layout); `said`, the
+    history the request was built from, without the context Hermes adds for
+    the turn, which the step is asked from (by default `messages`). With
+    nothing to leave out, or no answer (no search, one that failed, or one
+    that found nothing of this session), the request goes as Hermes built it."""
     if not session or search is None:
         return None
     layout = _layout(messages, gateway)
     if layout is None or not _left_out(layout):
         return None
-    query = step_query(messages)
+    query = step_query(said or messages)
     if not query:
         return None
     try:
@@ -441,5 +457,9 @@ class InfinoContextEngine(ContextEngine):
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
+        # The step is asked from the history, not the request: the request's
+        # ask carries the memory Hermes recalled for the turn, personal memory
+        # included, and the query leaves for the platform.
         return select(request_messages, self._session_id,
-                      lambda query, session: self._search(query, session, request_messages), self._gateway())
+                      lambda query, session: self._search(query, session, request_messages), self._gateway(),
+                      said=conversation_messages)

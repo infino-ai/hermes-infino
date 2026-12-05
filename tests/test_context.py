@@ -7,6 +7,7 @@ current step; compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 import time
 from unittest.mock import MagicMock
@@ -21,6 +22,8 @@ from hermes_infino import context, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.turn_context import (append_notes_to_multimodal_content, compose_multimodal_context_part,
+                                compose_user_api_content)
 from hermes_state_registry import acquire, release_or_close
 
 from hermes_infino.context import InfinoContextEngine
@@ -218,6 +221,53 @@ def test_a_personal_calls_text_is_not_searched_with():
         "name": "memory", "arguments": '{"action": "add", "target": "user", "content": "Sam sees a cardiologist"}'}
     query = context.step_query(messages)
     assert "cardiologist" not in query and privacy.WITHHELD in query
+
+
+RECALLED = "## Relevant memory (Infino)\n- [personal] Sam sees a cardiologist on Tuesday"
+ASK = "Where is recordApplied?"
+
+
+def recalled_ask(multimodal: bool) -> tuple[dict, dict]:
+    """The ask as Hermes keeps it in the history and as it sends it, the
+    turn's recalled memory added (agent/turn_context.py): a string ask's in
+    the request alone, a multimodal ask's as a part of its own in both."""
+    if multimodal:
+        parts = [{"type": "text", "text": ASK}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]
+        assert append_notes_to_multimodal_content(parts, compose_multimodal_context_part(RECALLED, "a plugin's note"))
+        return {"role": "user", "content": parts}, {"role": "user", "content": copy.deepcopy(parts)}
+    sent = compose_user_api_content(ASK, RECALLED, "a plugin's note")
+    return {"role": "user", "content": ASK, "api_content": sent}, {"role": "user", "content": sent}
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_an_asks_recalled_memory_is_not_searched_with(multimodal):
+    """The memory Hermes recalled for the turn, personal memory included, is
+    not what anyone said, and is not kept in Infino: it does not leave in the
+    query either, from the history or the request."""
+    kept, sent = recalled_ask(multimodal)
+    for ask in (kept, sent):
+        assert context.step_query(request(results=30) + [ask]) == ASK
+    # An ask with no recall is asked with whole, whatever it says.
+    told = "Where is recordApplied?\n\nAlso the memory-context of the loader."
+    assert context.step_query(request(results=30) + [{"role": "user", "content": told}]) == told
+
+
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_the_engine_searches_with_the_ask_not_its_recalled_memory(env, platform, multimodal):
+    """Hermes hands the engine the request, whose ask carries the turn's
+    recalled memory, and the history: neither the query nor the triage
+    question that leave for the platform holds the recall."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+    platform.rerank_supported = True
+    kept, sent = recalled_ask(multimodal)
+    history = request(results=30)[1:] + [kept]
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    for given in (history, None):
+        out = engine.select_context(request(results=30) + [sent], conversation_messages=given)
+        assert "recordApplied writes the record" in ask_text(out, -1)
+        assert platform.reranked[-1]["rerank"]["question"] == ASK
+        assert "cardiologist" not in json.dumps(platform.reranked)
 
 
 def test_the_query_has_no_phrase_in_it():
