@@ -485,6 +485,37 @@ def test_compaction_leaves_older_steps_in_infino():
     assert engine.compression_count == 1
 
 
+@pytest.mark.parametrize("payload", ["arguments", "reasoning"])
+def test_compaction_counts_what_the_calls_send_too(payload):
+    """A step's size is its calls' arguments and replayed reasoning as well as
+    its results: code an `execute_code` ran is sent again with every request.
+    Compaction brings a session of large steps and short results within the
+    threshold, by Hermes's own estimate."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000)
+    engine.bind_session_state(session_id=SESSION)
+    messages = request(results=30, chars=10)
+    for i, m in enumerate(messages):
+        for call in m.get("tool_calls") or ():
+            if payload == "arguments":
+                call["function"] = {"name": "execute_code",
+                                    "arguments": json.dumps({"code": f"# {i}\n" + "y" * 25_000})}
+            else:
+                m["reasoning_content"] = f"{i}: " + "z" * 25_000
+    assert estimate_messages_tokens_rough(messages) > engine.threshold_tokens
+    out = engine.compress(messages)
+    assert estimate_messages_tokens_rough(out) <= engine.threshold_tokens
+    assert out[-2:] == messages[-2:]  # the current step, whole
+    assert "left in Infino" in out[1]["content"]
+    ids = {c["id"] for m in out if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
+    assert ids == {m["tool_call_id"] for m in out if m["role"] == "tool"}
+    # Calls that fit keep every step.
+    small = request(results=30, chars=10)
+    assert engine.compress(small) == small
+
+
 @pytest.mark.parametrize("where", ["telegram", "cli"])
 def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(home, tmp_path, where):
     """A gateway's provider writes the turn when it ends, from the history

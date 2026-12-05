@@ -55,7 +55,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from agent.context_engine import ContextEngine
 
@@ -67,8 +67,8 @@ logger = logging.getLogger(__name__)
 
 ENGINE_NAME = "infino"
 
-# A request below this many characters of message text (about 60,000 tokens)
-# goes out as Hermes built it.
+# A request below this many characters of message text and call arguments
+# (about 60,000 tokens; _chars) goes out as Hermes built it.
 ELIDE_FROM_CHARS = 240_000
 # A result shorter than this costs less than the line that would replace it.
 MIN_ELIDE_CHARS = 2_000
@@ -123,20 +123,21 @@ def _text(content: Any) -> str:
     return ""
 
 
-def _calls(messages: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
-    """Each tool call's id: its tool's name and its arguments, as the assistant wrote them."""
-    calls: dict[str, tuple[str, str]] = {}
+def _each_call(messages: list[dict[str, Any]]) -> Iterator[tuple[str, str, str]]:
+    """Each tool call: its id, its tool's name and its arguments, as the assistant wrote them."""
     for m in messages:
         for call in m.get("tool_calls") or ():
             if not isinstance(call, dict):
                 continue
             fn = call.get("function") or {}
             args = fn.get("arguments", "")
-            calls[str(call.get("id", ""))] = (
-                str(fn.get("name", "")),
-                args if isinstance(args, str) else json.dumps(args, default=str),
-            )
-    return calls
+            yield (str(call.get("id", "")), str(fn.get("name", "")),
+                   args if isinstance(args, str) else json.dumps(args, default=str))
+
+
+def _calls(messages: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+    """Each tool call's id: its tool's name and its arguments."""
+    return {call: (name, args) for call, name, args in _each_call(messages)}
 
 
 def _short(text: str, n: int) -> str:
@@ -207,7 +208,12 @@ def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 def _chars(messages: list[dict[str, Any]]) -> int:
-    return sum(len(_text(m.get("content"))) for m in messages)
+    """What `messages` send the model, in characters: each one's text, and
+    the name and arguments of each call in it, which Hermes's own estimate
+    counts too (an `execute_code` or a file write can be all of a step), and
+    the reasoning it replays."""
+    text = sum(len(_text(m.get("content"))) + len(_text(m.get("reasoning_content"))) for m in messages)
+    return text + sum(len(name) + len(args) for _, name, args in _each_call(messages))
 
 
 def _current(messages: list[dict[str, Any]]) -> int:
