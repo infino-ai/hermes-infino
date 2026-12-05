@@ -62,3 +62,20 @@ def test_the_node_on_path_is_taken_when_hermes_has_none(tmp_path):
     on_path = fake_node(tmp_path / "bin" / "node", NEW_NODE)
 
     assert find_node(tmp_path, hermes_home, on_path.parent) == f"{NEW_NODE} {on_path}"
+
+
+def test_a_ref_that_is_no_name_or_sha_is_refused_before_anything_runs(tmp_path):
+    run = subprocess.run(["bash", str(INSTALL_SH), "--ref", "main; rm -rf /", "--yes"], capture_output=True,
+                         text=True, env={**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / ".hermes")})
+    assert run.returncode != 0
+    assert "--ref takes a branch, a tag or a commit SHA" in run.stdout + run.stderr
+    assert not (tmp_path / ".hermes").exists()
+
+
+def test_the_network_check_asks_for_small_pages_only():
+    # PyPI's whole index (pypi.org/simple/) is ~50 MB: a 20-second check of it
+    # failed on ordinary connections, before anything was installed.
+    script = INSTALL_SH.read_text()
+    check = script[script.index("check_network() {"):script.index("}", script.index("check_network() {"))]
+    assert "https://pypi.org/simple/pip/" in check
+    assert "https://pypi.org/simple/;" not in check and "https://pypi.org/simple/ " not in check

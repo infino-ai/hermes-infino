@@ -1,7 +1,7 @@
 """A small client for the Infino platform's data API.
 
 Only the routes the plugin uses: create a database and its tables, append
-rows, recall memory, delete, and request a free account; and the console's
+rows, recall memory, delete, and request a trial account; and the console's
 routes `hermes infino login`, `logout` and `rotate` use with a person's
 session (Console): sign in, sign up, and mint, rotate and revoke keys. The agent's own
 retrieval is the Infino MCP server, not this. Standard library
@@ -391,10 +391,10 @@ class InfinoClient:
 
 
 def request_trial(url: str, database: str, timeout: float = REQUEST_TIMEOUT_S) -> dict:
-    """Ask the platform for a free account: `POST /v1/trial`, the one route that
+    """Ask the platform for a trial account: `POST /v1/trial`, the one route that
     answers without a key. Returns `api_key`, `database` (registered),
     `credit_cents` and `console_url`. Two refusals are ordinary: 501 (this
-    platform offers no free accounts) and 409 (this network already had one)."""
+    platform offers no trial accounts) and 409 (this network already had one)."""
     req = urllib.request.Request(
         url.rstrip("/") + "/v1/trial", data=json.dumps({"database": database}).encode(), method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT})

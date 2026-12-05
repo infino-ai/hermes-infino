@@ -32,11 +32,13 @@ mcp_servers:
 Then each profile gets its own key:
 
 - **People** run `hermes infino login` on each machine. It signs them in with their own account, uses the team database the block names, and makes their personal database.
-- **Bots** get the key an admin made for them in the profile's own `.env`:
+- **Bots** sign in with the key an admin made for them, from a file readable only by the bot's user, so the key never lands in shell history or a process list:
 
   ```bash
-  hermes config set INFINO_API_KEY inf_...        # this bot's key, in this profile's .env
+  hermes infino login --api-key-file /path/to/bot.key --team-database support-team --no-personal-database --yes
   ```
+
+  Or put `INFINO_API_KEY=inf_...` in the profile's own `.env` with an editor.
 
 In this block, write the team database and URL as `INFINO_FLEET_TEAM_DATABASE` and `INFINO_FLEET_URL`. Hermes starts the Infino tools with the block as their environment, and the tools then load the profile's `.env` over it, as every `hermes` command does. Nothing writes these names into `.env`, so the plugin and its tools both use the block's values, whatever else `.env` holds, with a config file or with Remote Config.
 

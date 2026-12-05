@@ -451,7 +451,7 @@ def test_a_platform_that_fails_to_say_how_to_sign_in_makes_no_account(home, plat
 
 
 @pytest.mark.parametrize("status, why", [(501, "makes no accounts from here"), (404, "makes no accounts from here"),
-                                         (409, "already gave this network its free account")])
+                                         (409, "already gave this network its trial account")])
 def test_login_where_no_free_account_is_given_says_so(home, platform, tmp_path, terminal, capsys, status, why):
     platform.password_enabled = False
     platform.trial_status = status
@@ -595,7 +595,7 @@ def test_sync_to_an_unreachable_platform_reports_it(home, tmp_path, capsys):
 @pytest.mark.parametrize("failure", [urllib.error.URLError("connection reset"), TimeoutError("timed out")])
 def test_a_new_accounts_key_is_kept_whatever_stops_the_personal_database(home, platform, tmp_path, terminal,
                                                                          monkeypatch, capsys, failure):
-    # The platform gives one free account per network, and its key only once.
+    # The platform gives one trial account per network, and its key only once.
     def fail(client, name):
         raise failure
 
@@ -763,6 +763,32 @@ def test_logout_without_a_terminal_signs_out_and_says_the_key_still_works(home, 
     assert run("logout", *email) == 0
     assert config.read_credentials(tmp_path) == {} and len(platform.minted) == 1
     assert "still works" in capsys.readouterr().out
+
+
+def test_logout_does_not_revoke_by_default_a_key_login_did_not_make(home, platform, tmp_path, terminal, capsys):
+    # A key someone gave you may be in use elsewhere too: Enter keeps it working.
+    platform.add_account(EMAIL, PASSWORD)
+    given = tmp_path / "given.key"
+    given.write_text("inf_00000000000000aa_given\n")
+    terminal("")
+    assert login_with_key(platform, given, "--no-personal-database") == 0
+    capsys.readouterr()
+    assert run("logout") == 0
+    out = capsys.readouterr().out
+    assert "Revoked" not in out and "still works" in out
+    assert config.read_credentials(tmp_path) == {}
+
+
+def test_logout_never_says_revoked_when_the_platform_does_not_know_the_key(home, platform, tmp_path, terminal,
+                                                                         capsys):
+    signed_in_with_account(platform, terminal)
+    platform.minted.clear()  # revoked elsewhere already, or a key of another account
+    terminal("")
+    capsys.readouterr()
+    assert run("logout") == 0
+    captured = capsys.readouterr()
+    assert "Revoked" not in captured.out and "not found under this account" in captured.err
+    assert "still works" in captured.out
 
 
 def test_logout_with_a_wrong_password_stays_signed_in(home, platform, tmp_path, terminal, capsys):

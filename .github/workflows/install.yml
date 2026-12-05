@@ -91,6 +91,6 @@ jobs:
           bash install.sh --uninstall --yes
           test ! -d "$HOME/.hermes/plugins/infino"
           test ! -d "$HOME/.hermes/infino-client"
-          ! grep -q '^INFINO_AUTHOR=' "$HOME/.hermes/.env"
+          if grep -q '^INFINO_AUTHOR=' "$HOME/.hermes/.env"; then echo "uninstall left INFINO_AUTHOR"; exit 1; fi
           bash install.sh --uninstall --purge --yes
           test ! -d "$HOME/.hermes/infino"

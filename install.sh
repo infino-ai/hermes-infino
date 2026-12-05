@@ -14,7 +14,8 @@
 #   --yes           ask nothing; take every default (for scripts and CI)
 #   --login         sign in to Infino at the end (`hermes infino login`)
 #   --no-login      do not offer to sign in
-#   --ref REF       install the plugin from this branch or tag (default main)
+#   --ref REF       install the plugin from this branch, tag or commit SHA
+#                   (default: main, following its updates)
 #   --uninstall     remove the plugin, the Infino tools and their settings;
 #                   the local database stays unless you add --purge
 #   --purge         with --uninstall, also delete $HERMES_HOME/infino
@@ -28,7 +29,7 @@ set -euo pipefail
 # What the plugin is tested with, and what it installs. Kept in step with the
 # README's install steps.
 MIN_HERMES="0.22.6"
-TESTED_HERMES="0.23.0"
+TESTED_HERMES="0.23.6"
 MIN_NODE="22.19.0"
 MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.25.0"
 CODE_CONTEXT_PACKAGE="@infino-ai/code-context@0.6.0"
@@ -49,6 +50,7 @@ NAME="${INFINO_AUTHOR:-}"
 ASSUME_YES=false
 LOGIN=ask
 REF=""
+REF_LABEL=""
 UNINSTALL=false
 PURGE=false
 
@@ -142,11 +144,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ "$PURGE" = true ] && [ "$UNINSTALL" = false ] && die "--purge goes with --uninstall"
+# A branch or tag name is resolved to its commit once git and the network are
+# checked (resolve_ref): Hermes installs a pinned plugin only from a SHA.
 case "$REF" in
-    ''|[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
-    *) die "--ref takes a commit SHA (40 hex characters), not '$REF'" ;;
+    *[!A-Za-z0-9._/-]*) die "--ref takes a branch, a tag or a commit SHA, not '$REF'" ;;
 esac
-[ -z "$REF" ] || [ ${#REF} -eq 40 ] || die "--ref takes a commit SHA (40 hex characters), not '$REF'"
 # Hermes clones the repository's default branch and installs this folder of
 # it, or the commit --ref names.
 PLUGIN_URL="$REPO_URL/tree/main/hermes_infino"
@@ -281,7 +283,9 @@ check_disk() {
 
 check_network() {
     local url
-    for url in https://registry.npmjs.org/ https://github.com/ https://pypi.org/simple/; do
+    # One small page each: PyPI's whole index (pypi.org/simple/) is ~50 MB, which
+    # a 20-second check cannot fetch on an ordinary connection.
+    for url in https://registry.npmjs.org/ https://github.com/ https://pypi.org/simple/pip/; do
         curl -fsS -o /dev/null --max-time 20 "$url" \
             || die "cannot reach $url, which the install downloads from. Check the network or proxy, then run this again."
     done
@@ -298,9 +302,37 @@ install_tools() {
     ok "Infino tools in $CLIENT_DIR"
 }
 
+# resolve_ref: REF as a commit SHA, from a branch or tag name if it is one.
+resolve_ref() {
+    [ -n "$REF" ] || return 0
+    if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then REF_LABEL="commit $REF"; return 0; fi
+    local sha
+    sha="$(git ls-remote "$REPO_URL" "refs/heads/$REF" "refs/tags/$REF^{}" "refs/tags/$REF" 2>/dev/null \
+        | awk 'NR==1 {print $1}')"
+    printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' \
+        || die "--ref $REF is no branch, tag or 40-character commit SHA of $REPO_URL"
+    REF_LABEL="$REF ($sha)"
+    REF="$sha"
+}
+
+# pinned: whether the installed plugin is pinned to a commit (an earlier --ref).
+pinned() {
+    local meta="$HERMES_HOME/plugins/.install-metadata.json"
+    [ -f "$meta" ] && grep -A4 "\"$PLUGIN_NAME\"" "$meta" | grep -q '"pinned": true'
+}
+
 install_plugin() {
     local args=(plugins install "$PLUGIN_URL" --enable --yes-deps) from="the latest on main"
-    if [ -n "$REF" ]; then args+=(--ref "$REF"); from="commit $REF"; fi
+    resolve_ref
+    if [ -n "$REF" ]; then
+        args+=(--ref "$REF"); from="${REF_LABEL:-commit $REF}"
+    elif [ -d "$HERMES_HOME/plugins/$PLUGIN_NAME" ] && pinned; then
+        # Hermes keeps a pin on a reinstall without --ref, so a plugin an earlier
+        # --ref pinned would stay on that commit. Removed first, it installs from
+        # main and follows its updates again; its data and settings stay.
+        step "Unpinning the plugin (an earlier --ref pinned it to a commit)"
+        "$HERMES" plugins remove "$PLUGIN_NAME" </dev/null || die "Hermes could not remove the pinned plugin."
+    fi
     if [ -d "$HERMES_HOME/plugins/$PLUGIN_NAME" ]; then
         step "Updating the plugin (installed already: reinstalling $from)"
         args+=(--force)
@@ -397,9 +429,12 @@ uninstall() {
     if [ "$ASSUME_YES" = false ] && ! yes_to "Remove the Infino plugin, the Infino tools and their settings? [y/N] " n; then
         say "Nothing was removed."; exit 0
     fi
-    if [ -n "${HERMES:-}" ] && signed_in && can_ask \
-        && yes_to "Sign out of Infino first, revoking this machine's key? [Y/n] " y; then
-        "$HERMES" infino logout </dev/tty || warn "could not sign out; the key may still work. Revoke it in the Infino console."
+    if [ -n "${HERMES:-}" ] && signed_in; then
+        if can_ask && yes_to "Sign out of Infino first, revoking this machine's key? [Y/n] " y; then
+            "$HERMES" infino logout </dev/tty || warn "could not sign out; the key may still work. Revoke it in the Infino console."
+        else
+            warn "still signed in: the key in $HERMES_HOME/infino/credentials.json keeps working. Run \`hermes infino logout\` first, or revoke it in the Infino console."
+        fi
     fi
     if [ -n "${HERMES:-}" ]; then
         if [ -d "$HERMES_HOME/plugins/$PLUGIN_NAME" ]; then

@@ -742,7 +742,7 @@ def _login(args) -> int:
 
 
 def _free_account(url: str, database: str, personal: Optional[str]) -> int:
-    """A new account where the platform takes no email and password: a free
+    """A new account where the platform takes no email and password: a trial
     account, on a platform that gives them out."""
     try:
         trial = request_trial(url, database)
@@ -750,7 +750,7 @@ def _free_account(url: str, database: str, personal: Optional[str]) -> int:
         if e.status not in (*NO_FREE_ACCOUNTS, FREE_ACCOUNT_TAKEN):
             raise
         why = ("makes no accounts from here" if e.status in NO_FREE_ACCOUNTS
-               else "already gave this network its free account")
+               else "already gave this network its trial account")
         say(f"{url} {why}, so no account was created and nothing was sent. Create an account in the Infino "
             "console, then run `hermes infino login` again.", err=True)
         return 1
@@ -758,7 +758,7 @@ def _free_account(url: str, database: str, personal: Optional[str]) -> int:
     creds = {"url": url, "api_key": api_key, "team_database": database, "consented_at_ms": int(time.time() * 1000)}
     path = config.write_credentials(creds)
     credit = trial.get("credit_cents")
-    say("Created a free account" + (f" with ${int(credit) / 100:.2f} of credit" if credit else "") + ".")
+    say("Created a trial account" + (f" with ${int(credit) / 100:.2f} of credit" if credit else "") + ".")
     if trial.get("console_url"):
         say(f"   manage it at {trial['console_url']}")
     say(f"Signed in; the key is in {path} (owner-only). The platform gives this key only once: keep that file.")
@@ -816,9 +816,14 @@ def _logout(args) -> int:
     name = creds.get("key_name") or "the key"
     revoke = False
     if not args.keep_key and key_id and _at_terminal():
-        revoke = bool(args.email) or _ask_yes(
-            f"Revoke {name} on the platform too, so it no longer works? This asks for your Infino password. "
-            "[Y/n] ")
+        if creds.get("key_name"):  # one `login` made for this machine: revoking it is the default
+            revoke = bool(args.email) or _ask_yes(
+                f"Revoke {name} on the platform too, so it no longer works? This asks for your Infino password. "
+                "[Y/n] ")
+        else:  # a key someone gave you may be in use elsewhere too
+            revoke = bool(args.email) or _ask_no(
+                "Revoke this key on the platform too? It was not made by `hermes infino login`, so it may be in "
+                "use elsewhere, and revoking it stops it there too. This asks for your Infino password. [y/N] ")
     if revoke:
         console = Console(current.url)
         if _account_session(console, args.email or creds.get("email", "")) is None:
@@ -827,10 +832,14 @@ def _logout(args) -> int:
             return 1
         try:
             console.revoke_key(key_id)
+            say(f"Revoked {name}: it stops working within a minute.")
         except InfinoError as e:
-            if e.status != 404:  # 404: revoked already
+            if e.status != 404:
                 raise
-        say(f"Revoked {name}: it stops working within a minute.")
+            # Revoked already, or a key of another account: either way not known to be dead.
+            say(f"{name} was not found under this account: it was revoked already, or it belongs to another "
+                "account. Check it in the Infino console.", err=True)
+            revoke = False
     config.remove_credentials()
     say(f"Signed out of {current.url}. What this machine keeps stays here ({config.state_dir()}), and anything "
         "not in the cloud yet goes up when you sign in again. A running Hermes keeps everything on this machine "
@@ -844,6 +853,11 @@ def _logout(args) -> int:
 def _ask_yes(question: str) -> bool:
     answer = _input(question).lower()
     return answer in ("", "y", "yes")
+
+
+def _ask_no(question: str) -> bool:
+    """A yes/no question whose default (an empty answer) is no."""
+    return _input(question).lower() in ("y", "yes")
 
 
 def _rotate(args) -> int:

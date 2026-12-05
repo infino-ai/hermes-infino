@@ -6,7 +6,7 @@
 
 You need:
 
-- Hermes 0.22.6 or newer, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7 and 0.23.0.
+- Hermes 0.22.6 or newer, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7, 0.23.0 and 0.23.6, and every day against the newest Hermes release.
 - Node.js 22.19 or newer (Hermes's installer puts one in `~/.hermes/tools/`), git, and about 1 GB of free disk for the plugin's dependencies, the Infino tools and the embedding model.
 - macOS, Linux, or Windows inside WSL.
 
@@ -64,7 +64,7 @@ Options, after `bash -s --` when piped from curl:
 | `--name NAME` | Your full name, without asking |
 | `--yes` | Ask nothing and take every default, for scripts and CI. Installs Hermes if it is missing. |
 | `--login`, `--no-login` | Sign in at the end, or don't offer to |
-| `--ref SHA` | Install the plugin at this commit, pinned there |
+| `--ref REF` | Install the plugin from this branch, tag or commit SHA, pinned to that commit. To try a branch, fetch the installer from it too: `curl -fsSL https://raw.githubusercontent.com/infino-ai/hermes-infino/BRANCH/install.sh \| bash -s -- --ref BRANCH`. Run the installer again without `--ref` to go back to main: it unpins the plugin, which then follows main's updates again. |
 | `--uninstall` | Remove the plugin, the Infino tools and their settings, offering to sign out first (which revokes this machine's key). This machine's database stays. |
 | `--uninstall --purge` | Also delete `$HERMES_HOME/infino`: this machine's copy of memory, conversations and traces |
 

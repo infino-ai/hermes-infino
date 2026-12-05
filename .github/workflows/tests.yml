@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Every day, the newest Hermes release too (the `latest` job): a release the
+  # matrix does not name yet shows up red here before a user installs it.
+  schedule:
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
@@ -16,13 +20,14 @@ concurrency:
 jobs:
   pytest:
     name: pytest (Hermes ${{ matrix.hermes }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         # The Hermes releases the README says the plugin is tested on.
-        hermes: [v0.22.6, v0.22.7, v0.23.0]
+        hermes: [v0.22.6, v0.22.7, v0.23.0, v0.23.6]
     steps:
       - name: Check out the plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +64,59 @@ jobs:
         # The README's development command, run from the plugin checkout
         # with Hermes's environment and source tree on the path. The tests
         # use a fake Infino Cloud, so no credentials are needed.
+        working-directory: plugin
+        run: |
+          source ../hermes/.venv/bin/activate
+          PYTHONPATH="$PWD:$GITHUB_WORKSPACE/hermes${PYTHONPATH:+:$PYTHONPATH}" python -m pytest tests
+
+  latest:
+    # The newest Hermes release (its newest v0.x.y tag), daily and on demand.
+    name: pytest (newest Hermes release)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Find the newest Hermes release
+        id: newest
+        run: |
+          set -euo pipefail
+          tag="$(git ls-remote --tags https://github.com/NousResearch/hermes-agent 'v0.*' \
+            | awk '{print $2}' | sed 's|refs/tags/||; s|\^{}||' | grep -E '^v0\.[0-9]+\.[0-9]+$' \
+            | sort -u -V | tail -n 1)"
+          test -n "$tag"
+          echo "Newest Hermes release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+
+      - name: Check out Hermes ${{ steps.newest.outputs.tag }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ steps.newest.outputs.tag }}
+          path: hermes
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.5"
+          enable-cache: true
+          cache-dependency-glob: |
+            hermes/uv.lock
+            hermes/pyproject.toml
+            plugin/pyproject.toml
+
+      - name: Install Hermes's locked environment
+        working-directory: hermes
+        run: uv sync --locked --python 3.14 --group dev
+
+      - name: Install the plugin's dependencies
+        run: uv pip install --python hermes/.venv -r plugin/pyproject.toml --extra test
+
+      - name: Run tests
         working-directory: plugin
         run: |
           source ../hermes/.venv/bin/activate
