@@ -1,0 +1,96 @@
+name: Install
+
+# Runs install.sh the way the README tells people to (piped into bash), on a
+# runner with no Hermes, on macOS, Linux and Windows (WSL): it installs Hermes,
+# the Infino tools and this commit's plugin; runs again to show a second run
+# changes nothing; then uninstalls.
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - hermes_infino/**
+      - .github/workflows/install.yml
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install:
+    name: install.sh (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            shell: bash
+          - name: macOS
+            os: macos-latest
+            shell: bash
+          - name: Windows WSL
+            os: windows-latest
+            shell: wsl-bash {0}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      # The commit under test: Hermes installs the plugin at it (install.sh --ref).
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up WSL
+        if: runner.os == 'Windows'
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: curl git ca-certificates xz-utils
+
+      - name: Install (piped into bash, as the README says)
+        run: |
+          set -euo pipefail
+          command -v hermes && { echo "Hermes is installed already; this job needs a runner without it"; exit 1; }
+          cat install.sh | bash -s -- --yes --no-login --name "CI Runner" --ref "${{ env.COMMIT }}"
+
+      - name: Check the install
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          hermes --version
+          test -d "$HOME/.hermes/plugins/infino"
+          test -f "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js"
+          test -f "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js"
+          grep -q 'mcp_servers' "$HOME/.hermes/config.yaml" || hermes config show | grep -q infino
+          test "$(grep -c '^INFINO_AUTHOR=' "$HOME/.hermes/.env")" = 1
+          hermes infino status
+
+      - name: Run again (changes nothing)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          bash install.sh --yes --no-login --ref "${{ env.COMMIT }}"
+          test "$(grep -c '^INFINO_AUTHOR=' "$HOME/.hermes/.env")" = 1
+          grep -q 'CI Runner' "$HOME/.hermes/.env"
+          hermes infino status
+
+      - name: Uninstall
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          bash install.sh --uninstall --yes
+          test ! -d "$HOME/.hermes/plugins/infino"
+          test ! -d "$HOME/.hermes/infino-client"
+          ! grep -q '^INFINO_AUTHOR=' "$HOME/.hermes/.env"
+          bash install.sh --uninstall --purge --yes
+          test ! -d "$HOME/.hermes/infino"
