@@ -21,6 +21,8 @@ from hermes_infino import context, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.turn_context import (append_notes_to_multimodal_content, compose_multimodal_context_part,
+                                compose_user_api_content)
 from hermes_state_registry import acquire, release_or_close
 
 from hermes_infino.context import InfinoContextEngine
@@ -259,6 +261,49 @@ def test_a_personal_calls_text_is_not_searched_with():
         "name": "memory", "arguments": '{"action": "add", "target": "user", "content": "Sam sees a cardiologist"}'}
     query = context.step_query(messages)
     assert "cardiologist" not in query and privacy.WITHHELD in query
+
+
+RECALLED = "## Relevant memory (Infino)\n- [personal] Sam sees a cardiologist on Tuesday"
+
+
+@pytest.mark.parametrize("shape", ["text", "image"])
+def test_what_memory_recalled_for_the_turn_is_not_searched_with(shape):
+    """Hermes adds the turn's recall, personal memory included, to the user
+    message it sends (after a string's text, or as a part of a list's); the
+    question that leaves for the platform is what was asked, without it."""
+    asked = "Where is recordApplied?"
+    if shape == "text":
+        content = compose_user_api_content(asked, RECALLED, "")
+    else:
+        content = [{"type": "text", "text": asked},
+                   {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+        assert append_notes_to_multimodal_content(content, compose_multimodal_context_part(RECALLED, ""))
+    assert "cardiologist" in context._text(content)
+    query = context.step_query(request(results=30) + [{"role": "user", "content": content}])
+    assert "cardiologist" not in query and "memory-context" not in query
+    assert query.strip() == asked
+
+
+def test_a_message_that_only_mentions_the_fence_is_searched_whole():
+    """Only the context Hermes adds after the message's own text is cut, not
+    the fence's name where someone wrote it."""
+    asked = "Why does <memory-context> show up in the reply?"
+    query = context.step_query(request(results=30) + [{"role": "user", "content": asked}])
+    assert query == asked
+
+
+def test_the_engine_asks_with_the_saved_message_not_the_requests(home):
+    """The request's user message carries the turn's recall; the saved
+    history's does not, and the query comes from it."""
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    queries = []
+    engine._search = lambda query, session, messages=None: queries.append(query) or [ROW]
+    history = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    sent = copy.deepcopy(history)
+    sent[-1]["content"] = history[-1]["content"] + "\n\n[A plugin's note about Sam's cardiologist]"
+    assert engine.select_context(sent, conversation_messages=history) is not None
+    assert queries == ["Where is recordApplied?"]
 
 
 def test_the_query_has_no_phrase_in_it():

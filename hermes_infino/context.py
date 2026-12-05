@@ -201,10 +201,23 @@ def _query(text: str) -> str:
     return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS].replace('"', " ") if text else ""
 
 
+def _said(content: Any) -> str:
+    """A user message's own text, without the context Hermes added for the
+    turn - its recall, personal memory included, and any plugin's after it:
+    a part of its own in a list (privacy.message_text), and in a string the
+    request carries, everything from the recall's fence on."""
+    text = privacy.message_text(content)
+    if not isinstance(content, str):
+        return text
+    cut = 0 if text.startswith(privacy.RECALL_FENCE) else text.find("\n\n" + privacy.RECALL_FENCE)
+    return text[:cut] if cut >= 0 else text
+
+
 def step_query(messages: list[dict[str, Any]]) -> str:
     """What the agent is doing now: its last message and the calls in it, or
     the last thing it was asked when it has not answered yet. A personal
-    call's text is withheld, as it is in Infino (provider._conversation_row)."""
+    call's text is withheld, as it is in Infino (provider._conversation_row),
+    and so is what memory recalled for the turn (_said)."""
     for m in reversed(messages):
         if m.get("role") == "assistant":
             parts = [_text(m.get("content"))]
@@ -217,7 +230,7 @@ def step_query(messages: list[dict[str, Any]]) -> str:
             if query:
                 return _query(query)
         if m.get("role") == "user":
-            return _query(_text(m.get("content")))
+            return _query(_said(m.get("content")))
     return ""
 
 
@@ -304,21 +317,24 @@ def _kept(messages: list[dict[str, Any]], session: str, plan: tuple[int, int, li
 
 
 def select(messages: list[dict[str, Any]], session: str = "",
-           search: Optional[Search] = None, gateway: bool = False) -> Optional[list[dict[str, Any]]]:
+           search: Optional[Search] = None, gateway: bool = False,
+           history: Optional[list[dict[str, Any]]] = None) -> Optional[list[dict[str, Any]]]:
     """The request to send instead of `messages`, or None to send it as it is:
     the system prompt, the running turn (its oldest results left in Infino
     once it is large), and at its end what Infino returned for the current
     step. `session` is the Hermes session the request belongs to;
     `search(query, session)` is Infino's answer (Search); `gateway`, whether
-    the session is on a gateway (_plan). With nothing to leave out, or no
-    answer (no search, one that failed, or one that found nothing of this
-    session), the request goes as Hermes built it."""
+    the session is on a gateway (_plan); `history`, the session as Hermes
+    saved it, whose messages carry none of the context Hermes adds to the
+    request, and which the query is taken from when given. With nothing to
+    leave out, or no answer (no search, one that failed, or one that found
+    nothing of this session), the request goes as Hermes built it."""
     if not session or search is None:
         return None
     plan = _plan(messages, gateway)
     if plan is None or (plan[1] == plan[0] and not plan[2]):
         return None
-    query = step_query(messages)
+    query = step_query(history or messages)
     if not query:
         return None
     try:
@@ -510,4 +526,5 @@ class InfinoContextEngine(ContextEngine):
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
         return select(request_messages, self._session_id,
-                      lambda query, session: self._search(query, session, request_messages), self._gateway())
+                      lambda query, session: self._search(query, session, request_messages), self._gateway(),
+                      history=conversation_messages)
