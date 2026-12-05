@@ -60,6 +60,7 @@ from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
+from agent.tool_dispatch_helpers import make_tool_result_message
 
 from . import backend, chats, config, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
@@ -165,8 +166,12 @@ def elided(name: str, args: str, chars: int, session: str) -> str:
 
 
 def ranked_text(name: str, args: str, text: str, session: str) -> str:
-    """What a result Infino ranked for the step says: Infino's text for it."""
-    return f"{RANKED_MARK}{name or 'tool'}({_short(args, ARGS_CHARS)}); the whole result is in Infino, {_where(session)}.]\n{text}"
+    """What a result Infino ranked for the step says: Infino's text for it,
+    inside the untrusted-data block Hermes puts around a high-risk tool's
+    result (web, browser, MCP) when it builds the message. Infino keeps the
+    result as the tool returned it, without that block."""
+    held = make_tool_result_message(name, text, "")["content"]
+    return f"{RANKED_MARK}{name or 'tool'}({_short(args, ARGS_CHARS)}); the whole result is in Infino, {_where(session)}.]\n{held}"
 
 
 def _query(text: str) -> str:
@@ -299,6 +304,7 @@ def _context(messages: list[dict[str, Any]], session: str, held: int, found: Fou
     for i in best:
         call = str(messages[i].get("tool_call_id", ""))
         name, args = calls.get(call, ("", ""))
+        name = name or str(messages[i].get("tool_name") or messages[i].get("name") or "")
         filled = {**messages[i], "content": ranked_text(name, args, ranked[call][1], session)}
         cost = size([filled]) - size([out[i]])
         if cost <= room:
