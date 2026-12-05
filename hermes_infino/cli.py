@@ -129,6 +129,9 @@ ADD_PERSONAL_DATABASE = (f"To have a personal database without signing in again,
 REPLACED_KEYS = "replaced_key_ids"
 # What a refusal before anything happened ends with.
 NOTHING_SENT = "Nothing was created or sent."
+# The commands that change the sign-in, one at a time per profile
+# (config.sign_in_lock).
+SIGN_IN_ACTIONS = ("login", "logout", "rotate")
 
 
 def register_cli(parser: argparse.ArgumentParser) -> None:
@@ -174,6 +177,9 @@ def infino_command(args: argparse.Namespace) -> int:
     commands = {"status": _status, "login": _login, "logout": _logout, "rotate": _rotate, "sync": _sync,
                 "mcp": _mcp}
     try:
+        if action in SIGN_IN_ACTIONS:
+            with config.sign_in_lock(on_wait=_waiting_for_another):
+                return commands[action](args)
         return commands[action](args)
     except InfinoError as e:
         say(f"infino: the platform refused: {e}", err=True)
@@ -191,6 +197,10 @@ def infino_command(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         say("\ninfino: stopped.", err=True)
     return 1
+
+
+def _waiting_for_another() -> None:
+    say("Waiting for another `hermes infino login`, `logout` or `rotate` in this profile to finish ...", err=True)
 
 
 # -- output -------------------------------------------------------------------

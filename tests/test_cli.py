@@ -20,6 +20,8 @@ from .helpers import (PERSONAL_DB, TEAM_DB, fake_embed, local, make_manager, per
 # An Infino account the fake platform knows, and its password.
 EMAIL = "dana@example.com"
 PASSWORD = "correct horse battery staple"
+# Seconds a command run beside another is given to finish, had nothing held it off.
+BESIDE_S = 2.0
 # A port nothing listens on.
 DEAD_URL = "http://127.0.0.1:9"
 # A platform URL written without its scheme.
@@ -952,6 +954,78 @@ def test_a_rotate_now_whose_revoke_fails_leaves_the_old_key_for_logout(home, pla
     terminal("")
     assert run("logout") == 0
     assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+
+
+class Beside(threading.Thread):
+    """`hermes infino <argv>` run beside the command under way, as from another
+    terminal: a thread, which the sign-in lock holds off as it does another
+    process (a lock on a file is per open of it). Its exit code is `code`."""
+
+    def __init__(self, *argv: str):
+        super().__init__(daemon=True)
+        self.argv, self.code = argv, None
+
+    def run(self) -> None:
+        self.code = run(*self.argv)
+
+
+def started_beside(*argv: str) -> Beside:
+    thread = Beside(*argv)
+    thread.start()
+    thread.join(BESIDE_S)
+    return thread
+
+
+def test_a_rotation_beside_another_waits_and_leaves_the_saved_key_working(home, platform, tmp_path, terminal,
+                                                                          monkeypatch, capsys):
+    signed_in_with_account(platform, terminal)
+    revoke = cli.Console.revoke_key
+    beside = []
+    first = threading.current_thread()
+
+    def another_rotation_meanwhile(console, key_id):
+        if threading.current_thread() is first:  # a second `rotate --now` while the first waits on its revoke
+            beside.append(started_beside("rotate", "--now"))
+        revoke(console, key_id)
+    monkeypatch.setattr(cli.Console, "revoke_key", another_rotation_meanwhile)
+    assert run("rotate", "--now") == 0
+    beside[0].join()
+    assert beside[0].code == 0
+    # The second rotated the first's new key: the one saved is the one that works.
+    saved = config.read_credentials(tmp_path)
+    assert list(platform.minted) == [cli.key_id_of(saved["api_key"])] and cli.REPLACED_KEYS not in saved
+    assert "Waiting for another" in capsys.readouterr().err
+
+
+def test_a_logout_beside_a_rotation_waits_and_revokes_its_new_key_too(home, platform, tmp_path, terminal,
+                                                                      monkeypatch):
+    signed_in_with_account(platform, terminal)
+    rotate = cli.Console.rotate_key
+    beside = []
+
+    def logout_meanwhile(console, key_id):
+        new_key = rotate(console, key_id)  # made on the platform, not saved yet
+        beside.append(started_beside("logout"))
+        return new_key
+    monkeypatch.setattr(cli.Console, "rotate_key", logout_meanwhile)
+    terminal("")  # logout: yes, revoke (the default)
+    assert run("rotate") == 0
+    beside[0].join()
+    assert beside[0].code == 0
+    # Signed out, with neither the new key nor the one it replaced left working.
+    assert platform.minted == {} and config.read_credentials(tmp_path) == {}
+
+
+def test_commands_that_only_read_the_sign_in_do_not_wait_for_one_that_changes_it(home, platform, tmp_path,
+                                                                                  terminal):
+    signed_in_with_account(platform, terminal)
+    with config.sign_in_lock():
+        status = started_beside("status")
+        assert not status.is_alive() and status.code == 0
+        login = started_beside("login")  # already signed in, but it reads the sign-in to say so
+        assert login.is_alive()
+    login.join()
+    assert login.code == 0
 
 
 def test_rotate_without_a_terminal_changes_nothing(home, platform, tmp_path, terminal, monkeypatch, capsys):

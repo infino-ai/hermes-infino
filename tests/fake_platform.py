@@ -80,6 +80,7 @@ class FakePlatform:
         self.accounts: dict[str, dict] = {}
         self.sessions: dict[str, str] = {}
         self.minted: dict[str, dict] = {}
+        self.keys_made = 0  # ever, so a key id is never given out twice, as on the platform
         self.password_enabled = True   # /v1/auth/config offers a password sign-in
         self.auth_config_status = None  # /v1/auth/config answers this status (404: an older platform)
         self.verify_email = True       # a sign-up mails a link (202), else it makes the account now (201)
@@ -252,8 +253,9 @@ class FakePlatform:
         self.accounts[email] = {"password": password, "user_id": f"user-{len(self.accounts) + 1}"}
 
     def _mint(self, name: str, capabilities: list, db_pattern: str) -> str:
-        key_id = f"{len(self.minted) + 1:016x}"
-        api_key = f"inf_{key_id}_secret{len(self.minted) + 1}"
+        self.keys_made += 1
+        key_id = f"{self.keys_made:016x}"
+        api_key = f"inf_{key_id}_secret{self.keys_made}"
         self.minted[key_id] = {"api_key": api_key, "name": name, "capabilities": list(capabilities),
                                "db_pattern": db_pattern, "status": "active"}
         if self.valid_keys is not None:
