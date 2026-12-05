@@ -156,9 +156,12 @@ def elided(name: str, args: str, chars: int, session: str) -> str:
 
 def _query(text: str) -> str:
     """`text` as the search is asked with it: scrubbed of secrets as the same
-    text is before it is kept in Infino (provider._scrubbed), then cut. The
-    query and its rerank question leave the agent for the platform."""
-    return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS] if text else ""
+    text is before it is kept in Infino (provider._scrubbed), then cut, with
+    no double quotes. The query and its rerank question leave the agent for
+    the platform. A step's calls carry JSON arguments, and a quoted part of a
+    query is a phrase, which a `tool_result` index without token positions
+    refuses: every search then failed, and none of what Infino found went in."""
+    return scrub(text[:QUERY_CHARS + SCRUB_MARGIN_CHARS])[:QUERY_CHARS].replace('"', " ") if text else ""
 
 
 def step_query(messages: list[dict[str, Any]]) -> str:

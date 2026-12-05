@@ -172,7 +172,7 @@ def test_what_infino_finds_for_the_step_goes_at_the_end():
 
     out = context.select(messages, SESSION, search)
     # Asked with the agent's current step: its last call.
-    assert asked == [('read_file {"path": "src/file29.ts"}', SESSION)]
+    assert asked == [("read_file { path :  src/file29.ts }", SESSION)]
     last = out[-1]["content"]
     assert last.startswith(messages[-1]["content"])  # the current step's result, whole, then what was found
     assert "[Found in Infino for this step" in last
@@ -530,3 +530,14 @@ def test_a_store_that_cannot_be_read_still_finds_the_sessions_own_results(env, p
             "recordApplied after the compaction"]
     finally:
         release_or_close(db)
+
+
+def test_the_query_has_no_phrase_in_it():
+    """A call's JSON arguments are quoted; a quoted part of a query is a phrase,
+    which a `tool_result` index without token positions refuses (HTTP 400), so
+    every search failed and nothing Infino found went into a request."""
+    messages = request(results=30)
+    messages[-2]["content"] = 'Reading "the loader" next.'
+    query = context.step_query(messages)
+    assert '"' not in query
+    assert "read_file" in query and "src/file29.ts" in query and "the loader" in query
