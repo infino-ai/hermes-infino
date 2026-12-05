@@ -723,6 +723,10 @@ def _login(args) -> int:
             return 1
         api_key = minted
         creds.update(email=email, key_name=key_name())
+        if personal:
+            # Saved with the key, which reaches it alone: should a request
+            # below fail, the profile still names it, and `sync` makes it.
+            creds["personal_database"] = personal
     # Saved before anything else can fail: the platform gives a key only once.
     creds.update(api_key=api_key, consented_at_ms=int(time.time() * 1000))
     path = config.write_credentials(creds)
@@ -767,6 +771,8 @@ def _finish_sign_in(creds: dict, api_key: str, url: str, personal: Optional[str]
         creds["personal_database"] = made
         config.write_credentials(creds)
         say(f"Your personal database is '{made}'.")
+    elif creds.pop("personal_database", None):  # saved with the key, and could not be made
+        config.write_credentials(creds)
     status = _catch_up(config.load())
     # The launcher picks the database when Hermes starts the tool server, and a
     # running Hermes (its gateway) keeps the one it started.

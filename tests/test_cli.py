@@ -431,6 +431,40 @@ def test_login_keeps_a_personal_database(home, platform, tmp_path, terminal):
     assert set(platform.databases["me"]) == {*tables.PERSONAL, *tables.CLOUD_ONLY}
 
 
+def test_a_sign_in_stopped_after_its_key_is_made_keeps_its_personal_database(home, platform, tmp_path, terminal,
+                                                                              monkeypatch, capsys):
+    ensure = cli.InfinoClient.ensure_database
+    failures = [cli.InfinoError(500, "try again")]  # the team database, just after the key is saved
+
+    def fails_once(client, name):
+        if failures:
+            raise failures.pop()
+        return ensure(client, name)
+
+    monkeypatch.setattr(cli.InfinoClient, "ensure_database", fails_once)
+    platform.add_account(EMAIL, PASSWORD)
+    terminal("y")
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB, "--email", EMAIL) == 1
+    assert "HTTP 500" in capsys.readouterr().err
+    personal = cli._personal_name_of(TEAM_DB, platform.accounts[EMAIL]["user_id"])
+    assert personal_database_of(tmp_path) == personal and personal not in platform.databases
+    # The next sync makes it with the key already made, and signing in again mints none.
+    assert run("sync") == 0
+    assert set(platform.databases[personal]) == {*tables.PERSONAL, *tables.CLOUD_ONLY}
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB, "--email", EMAIL) == 0
+    assert personal_database_of(tmp_path) == personal and len(platform.minted) == 1
+
+
+def test_an_accounts_personal_database_the_platform_refuses_is_not_kept(home, platform, tmp_path, terminal, capsys):
+    platform.add_account(EMAIL, PASSWORD)
+    personal = cli._personal_name_of(TEAM_DB, platform.accounts[EMAIL]["user_id"])
+    platform.refused_databases.add(personal)
+    terminal("y")
+    assert run("login", "--url", platform.url, "--team-database", TEAM_DB, "--email", EMAIL) == 0
+    assert personal_database_of(tmp_path) == "" and set(platform.databases) == {TEAM_DB}
+    assert "No personal database" in capsys.readouterr().err
+
+
 def personal_database_of(home_dir) -> str:
     """The personal database a sign-in saved ("" for none)."""
     return config.read_credentials(home_dir).get("personal_database", "")
