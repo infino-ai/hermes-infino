@@ -295,6 +295,39 @@ def _turn_messages(messages: list[dict[str, Any]], user_content: str) -> list[di
     return messages[latest_user:] if latest_user is not None else messages
 
 
+def _call_key(message: dict[str, Any]) -> Optional[tuple]:
+    """The call a message belongs to: a tool result's call id, or the ids of
+    the calls a model reply makes. None for a message that names no call."""
+    role = message.get("role")
+    if role == "tool" and message.get("tool_call_id"):
+        return ("tool", str(message["tool_call_id"]))
+    if role == "assistant":
+        ids = tuple(str(c.get("id")) for c in message.get("tool_calls") or () if isinstance(c, dict) and c.get("id"))
+        if ids:
+            return ("assistant", ids)
+    return None
+
+
+def _unwritten_from(turn: list[dict[str, Any]], written: list[dict[str, Any]]) -> int:
+    """Where the messages of `turn` not yet written start, after the
+    `written` ones (live_message). A compaction (context.py, `fit`) may have
+    left some of those out of the history, never the latest call or anything
+    after it: the turn is lined up on the furthest of its messages that a
+    written one names a call of. Parallel calls' results are written as they
+    finish but kept in the history in call order, so the last written result
+    need not be its batch's last. With none found, the written ones are the
+    turn's first."""
+    keys = [_call_key(m) for m in written]
+    named = {k for k in keys if k is not None}
+    # Written after the last message that names a call: a plain reply.
+    back = next((b for b, k in enumerate(reversed(keys)) if k is not None), None)
+    if back is not None:
+        for i in range(len(turn) - 1, -1, -1):
+            if _call_key(turn[i]) in named:
+                return i + 1 + back
+    return len(written)
+
+
 def _someone(name: Any) -> str:
     """`name` as a person a row can be credited to: "" for this machine's own
     user as Hermes names it ("uid:1000"), which names no one."""
@@ -1143,7 +1176,7 @@ class InfinoMemoryProvider(MemoryProvider):
         if live is not None and live.messages:
             # The turn's first messages went as they happened (live_message),
             # in its order: write the ones after them, numbered on from them.
-            new = new[len(live.messages):]
+            new = new[_unwritten_from(new, live.messages):]
             start = live.start + len(live.messages)
         else:
             start = self._next_seq[session] if session in self._next_seq else self._stored_next_seq(session)
