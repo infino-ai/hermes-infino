@@ -157,6 +157,16 @@ def test_keyword_recall_without_vectors(keyword_store):
     assert [h["content"] for h in hits] == ["the deploy freeze starts December 20"]
 
 
+def test_a_quoted_question_is_searched_without_its_phrase(keyword_store):
+    """A quoted part of a question is a phrase, which a `content` index
+    without token positions refuses; the unfiltered keyword leg strips it,
+    as the filtered statement does."""
+    keyword_store.append(tables.MEMORY, [{"content": "the deploy freeze starts December 20"},
+                                         {"content": "lunch is at noon"}])
+    hits = keyword_store.search_memory('what did "deploy freeze" mean', 5, PROJECTION)
+    assert [h["content"] for h in hits] == ["the deploy freeze starts December 20"]
+
+
 def test_the_vector_leg_finds_a_memory_with_no_word_in_common(store):
     embed.use(synonym_embed)
     store.append(tables.MEMORY, [{"content": "automobile"}, {"content": "lunch is at noon"}])
@@ -171,6 +181,15 @@ def test_a_memory_found_both_ways_ranks_first(store):
     hits = store.search_memory("rollback rule", 3, PROJECTION)
     assert hits[0]["content"] == "rollback rule two percent"
     assert hits == sorted(hits, key=lambda h: -h["score"])
+
+
+def test_recall_searches_only_within_its_predicate(store):
+    """A predicate scopes the search before it ranks, both legs: rows outside
+    it never take the places of rows inside it."""
+    store.append(tables.MEMORY, [*[{"content": f"deploy freeze {i}", tables.CHAT: "other"} for i in range(8)],
+                                 {"content": "the deploy freeze is in December"}])
+    hits = store.search_memory("deploy freeze", 2, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('')")
+    assert [h["content"] for h in hits] == ["the deploy freeze is in December"]
 
 
 def test_recall_returns_at_most_k(store):
