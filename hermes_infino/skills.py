@@ -258,6 +258,7 @@ def _refresh_loop(home: Optional[Path], root: Path, key: str) -> None:
             with _refresh_lock:
                 if mine():
                     del _refreshers[key]
+                    _loaded_at.pop(key, None)
             return
 
 

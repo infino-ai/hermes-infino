@@ -272,6 +272,22 @@ def test_the_refresh_thread_stops_once_the_sign_in_names_another_team(home, plat
     assert wait_until(lambda: not skills._refreshing(key)), "the thread stopped"
 
 
+def test_signing_back_in_to_the_same_team_starts_a_refresh_thread_again(home, platform, tmp_path, monkeypatch):
+    # The thread that exits takes the load's time with it: signing out and
+    # back in inside REFRESH_S must not leave the copies with no thread.
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform, team="team-a")
+    publish(platform, {"name": "deploy", "content": "a", "created_ms": 1}, team="team-a")
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    key = str(skills.cache_root(settings, tmp_path).resolve())
+    assert skills._refreshing(key)
+    sign_in(tmp_path, platform, team="team-b")
+    assert wait_until(lambda: not skills._refreshing(key)), "the thread stopped"
+    settings = sign_in(tmp_path, platform, team="team-a")
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    assert skills._refreshing(key), "a load inside REFRESH_S started a new thread"
+
+
 def test_while_the_refresh_thread_runs_builds_never_ask_the_platform(home, platform, tmp_path, monkeypatch):
     monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 3600.0)  # the thread is alive and not reading
     monkeypatch.setattr(skills, "REFRESH_S", 0.0)  # past the reuse window at once
