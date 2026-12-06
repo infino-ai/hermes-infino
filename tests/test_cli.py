@@ -772,7 +772,9 @@ def test_logout_without_a_terminal_signs_out_and_says_the_key_still_works(home, 
     assert "still works" in capsys.readouterr().out
 
 
-def test_logout_does_not_revoke_by_default_a_key_login_did_not_make(home, platform, tmp_path, terminal, capsys):
+@pytest.mark.parametrize("email", [[], ["--email", EMAIL]])
+def test_logout_does_not_revoke_by_default_a_key_login_did_not_make(home, platform, tmp_path, terminal, capsys,
+                                                                   monkeypatch, email):
     # A key someone gave you may be in use elsewhere too: Enter keeps it working.
     platform.add_account(EMAIL, PASSWORD)
     given = tmp_path / "given.key"
@@ -780,8 +782,11 @@ def test_logout_does_not_revoke_by_default_a_key_login_did_not_make(home, platfo
     terminal("")
     assert login_with_key(platform, given, "--no-personal-database") == 0
     capsys.readouterr()
-    assert run("logout") == 0
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda question: asked.append(question) or "")
+    assert run("logout", *email) == 0
     out = capsys.readouterr().out
+    assert "revoking it stops it there too" in "".join(asked)
     assert "Revoked" not in out and "still works" in out
     assert config.read_credentials(tmp_path) == {}
 

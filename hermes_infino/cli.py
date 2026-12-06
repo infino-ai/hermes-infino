@@ -848,7 +848,7 @@ def _logout(args) -> int:
                 f"Revoke {name} on the platform too, so it no longer works? This asks for your Infino password. "
                 "[Y/n] ")
         else:  # a key someone gave you may be in use elsewhere too
-            revoke = bool(args.email) or _ask_no(
+            revoke = _ask_no(
                 "Revoke this key on the platform too? It was not made by `hermes infino login`, so it may be in "
                 "use elsewhere, and revoking it stops it there too. This asks for your Infino password. [y/N] ")
     if revoke:
