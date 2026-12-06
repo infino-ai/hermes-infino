@@ -28,6 +28,12 @@ class Ctx:
         self.registered.append((name, path.read_text(), description))
 
 
+def new_process() -> None:
+    """Forget this process's loads and refresh threads, as a new process starts."""
+    skills._loaded_at.clear()
+    skills._refreshers.clear()
+
+
 def publish(platform, *rows: dict, team: str = TEAM_DB) -> None:
     c = InfinoClient("k", platform.url)
     tables.ensure_all(c, team)
@@ -133,7 +139,7 @@ def test_a_platform_that_does_not_answer_loads_the_last_copies(home, platform, t
                        "created_ms": 2})
     skills.register_team_skills(Ctx(), settings, home=tmp_path)
     platform.close()
-    skills._loaded_at.clear()  # a new process
+    new_process()  # a new process
     ctx = Ctx()
     assert skills.register_team_skills(ctx, settings, home=tmp_path) == ["deploy"]
     assert ctx.registered == [("deploy", "v2", "Ship it. (team skill published by alice)")]
@@ -216,14 +222,76 @@ def test_an_older_read_never_writes_over_a_newer_copy(home, platform, tmp_path):
     assert (root / "deploy" / "SKILL.md").read_text() == "v3"
 
 
+def test_an_older_read_never_brings_back_a_skill_a_newer_read_removed(home, platform, tmp_path):
+    # Read A asks while X is in the table; X is removed; read B asks, and
+    # removes X's copy; A's answer lands last. It must not write X back.
+    settings = sign_in(tmp_path, platform)
+    root = skills.cache_root(settings, tmp_path)
+    a_asked = time.time_ns()
+    b_asked = a_asked + 1
+    skills._write_copies(None, root, {"deploy": {"name": "deploy", "content": "d"}}, b_asked, [])
+    ctx = Ctx()
+    registered = []
+    skills._write_copies(ctx, root, {"deploy": {"name": "deploy", "content": "d"},
+                                     "x": {"name": "x", "content": "removed since"}}, a_asked, registered)
+    assert not (root / "x").exists() and registered == ["deploy"]
+
+
+def wait_until(check, timeout_s: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_refresh_thread_never_retires_the_backend_of_a_newer_sign_in(home, platform, tmp_path, monkeypatch):
+    # The provider picks up a sign-in made while the process runs; a thread
+    # still reading with the first load's settings would build a backend for
+    # them and retire the provider's (backend.for_settings).
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    sign_in(tmp_path, platform, api_key="k2")  # signed in again: a new key, the same team
+    current = skills.backend.for_settings(config.load(tmp_path))  # as the provider binds it
+    before = requests_to(platform, "query_sql")
+    assert wait_until(lambda: requests_to(platform, "query_sql") >= before + 2), "the thread read twice since"
+    assert current._successor is None, "the provider's backend was retired"
+    assert skills.backend.for_settings(config.load(tmp_path)) is current
+
+
+def test_the_refresh_thread_stops_once_the_sign_in_names_another_team(home, platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform, team="team-a")
+    publish(platform, {"name": "deploy", "content": "a", "created_ms": 1}, team="team-a")
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    key = str(skills.cache_root(settings, tmp_path).resolve())
+    sign_in(tmp_path, platform, team="team-b")
+    assert wait_until(lambda: not skills._refreshing(key)), "the thread stopped"
+
+
+def test_while_the_refresh_thread_runs_builds_never_ask_the_platform(home, platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 3600.0)  # the thread is alive and not reading
+    monkeypatch.setattr(skills, "REFRESH_S", 0.0)  # past the reuse window at once
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    before = requests_to(platform, "query_sql")
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    assert requests_to(platform, "query_sql") == before
+
+
 def test_an_unchanged_copy_is_not_rewritten(home, platform, tmp_path):
     settings = sign_in(tmp_path, platform)
     root = skills.cache_root(settings, tmp_path)
     row = {"deploy": {"name": "deploy", "content": "v2", "description": "Ship it.", "author": "alice"}}
     skills._write_copies(None, root, row, time.time_ns(), [])
-    written = skills._written_ns(root / "deploy")
+    note = root / "deploy" / skills.ABOUT_FILE
+    written = json.loads(note.read_text())[skills.WRITTEN_KEY]
     skills._write_copies(None, root, row, time.time_ns(), [])
-    assert skills._written_ns(root / "deploy") == written
+    assert json.loads(note.read_text())[skills.WRITTEN_KEY] == written
     assert not list((root / "deploy").glob(".*.tmp")), "no temporary file left behind"
 
 
@@ -232,7 +300,7 @@ def test_a_load_does_not_wait_long_for_a_held_lock(home, platform, tmp_path, mon
     settings = sign_in(tmp_path, platform)
     publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
     skills.register_team_skills(Ctx(), settings, home=tmp_path)  # the copies exist
-    skills._loaded_at.clear()  # a new process
+    new_process()  # a new process
     root = skills.cache_root(settings, tmp_path)
     with open(root.with_suffix(skills.LOCK_SUFFIX), "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)  # another process rewriting the copies
@@ -274,7 +342,7 @@ def test_after_a_team_switch_the_last_teams_skills_never_load(home, platform, tm
     publish(platform, {"name": "deploy", "content": "team a's", "created_ms": 1}, team="team-a")
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
     settings = sign_in(tmp_path, platform, team="team-b")  # no skills table there yet
-    skills._loaded_at.clear()  # a new process
+    new_process()  # a new process
     ctx = Ctx()
     assert skills.register_team_skills(ctx, settings, home=tmp_path) == []
     assert ctx.registered == []
@@ -287,10 +355,10 @@ def test_a_skill_gone_from_the_teams_table_never_loads_from_its_copy(home, platf
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy", "triage"]
     platform.databases[TEAM_DB][tables.SKILLS] = [r for r in platform.rows(TEAM_DB, tables.SKILLS)
                                                   if r["name"] == "deploy"]  # triage deleted from the table
-    skills._loaded_at.clear()
+    new_process()
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
     platform.close()
-    skills._loaded_at.clear()
+    new_process()
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
 
 
@@ -309,11 +377,13 @@ def test_a_copy_another_load_wrote_after_this_ones_query_is_kept(home, platform,
             # gateway's, say, with this profile's CLI) reads it, writes its
             # copy and registers it.
             publish(platform, {"name": "fresh", "content": "f", "created_ms": 2})
-            skills._loaded_at.clear()  # that process has no load of its own yet
+            new_process()  # that process has no load of its own yet
             assert skills.register_team_skills(other, settings, home=tmp_path) == ["deploy", "fresh"]
         return rows
 
     monkeypatch.setattr(skills.backend.Backend, "query", query)
-    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy"]
+    # This load's answer is the older one: it writes nothing, and registers
+    # the copies the newer load wrote.
+    assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy", "fresh"]
     # The copy the other process registered is still there for Hermes to load.
     assert (skills.cache_root(settings, tmp_path) / "fresh" / "SKILL.md").read_text() == "f"

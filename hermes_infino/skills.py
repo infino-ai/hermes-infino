@@ -6,20 +6,23 @@ Hermes registers a plugin's skill from a SKILL.md on disk, at plugin load
 version of each skill in the table is written under the profile's home
 (`cache/infino/team-skills/<team>/<name>/SKILL.md`, a folder per platform and
 team database) and registered from there; a skill gone from the table loses
-its copy, unless another process's load (the gateway's and a CLI's share a
-profile) wrote that copy after this one asked: its answer is the newer one,
-and it registered the copy. A skill published later loads in the next
+its copy. A read that asked the platform before the read that last wrote the
+copies (another process's: the gateway's and a CLI's share a profile, or
+this process's refresh thread) has the older answer, and writes nothing: it
+registers the copies as they are. A skill published later loads in the next
 session. Hermes loads a plugin's skill only under a name of letters, digits,
 `-` and `_`, so no other name is published.
 
 Every Hermes start waits on this, so the platform gets LOAD_TIMEOUT_S; when
 it does not answer, the copies written by the last load of the same team are
 registered. A process that builds agents often (a gateway, which also serves
-the CLI's sessions on Hermes 0.23.6) registers its copies at once for
-REFRESH_S after a load, and a thread started after its first load re-reads
-the table every BACKGROUND_REFRESH_S and rewrites them: a skill published
-loads in a session started that long after, without any session waiting
-for the platform.
+the CLI's sessions on Hermes 0.23.6) starts a thread after its first load
+that re-reads the table every BACKGROUND_REFRESH_S and rewrites the copies;
+while it runs, every agent built registers the copies at once. A skill
+published loads in a session started that long after, and no session waits
+for the platform. The thread reads the profile's settings again each time,
+as the provider does, so it always reads through the provider's current
+backend, and it stops once the sign-in no longer names its team.
 
 A team skill is text a teammate's agent wrote, loaded into every profile: its
 description says who published it, so the model and the person see where it
@@ -61,6 +64,10 @@ WRITTEN_KEY = "written_ns"
 # Beside each team's folder of copies, the file a load locks while it removes
 # and writes copies, so that no load reads another's copy half written.
 LOCK_SUFFIX = ".lock"
+# Beside each team's folder of copies: when (nanoseconds) the newest read
+# that wrote them asked the platform. A read that asked before has the older
+# answer, removals included, so it writes nothing.
+ASKED_SUFFIX = ".asked"
 # Hermes's skill names: what `register_skill` accepts.
 SKILL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # Seconds the load waits on the platform before the session starts with the
@@ -131,7 +138,7 @@ def register_team_skills(ctx, settings: Optional[config.Settings] = None, home: 
         return []
     root = cache_root(settings, home)
     key = str(root.resolve())
-    if time.monotonic() - _loaded_at.get(key, -REFRESH_S) < REFRESH_S:
+    if _refreshing(key) or time.monotonic() - _loaded_at.get(key, -REFRESH_S) < REFRESH_S:
         return _register_cached(ctx, root)
     asked_ns = time.time_ns()  # a copy written after this is from an answer newer than this load's
     try:
@@ -140,7 +147,7 @@ def register_team_skills(ctx, settings: Optional[config.Settings] = None, home: 
         logger.info("infino: team skills read from the last load's copies: %s", e)
         return _register_cached(ctx, root)
     _loaded_at[key] = time.monotonic()
-    _start_refresher(settings, root, key)
+    _start_refresher(home, root, key)
     registered: list[str] = []
     try:
         _write_copies(ctx, root, latest(rows), asked_ns, registered)
@@ -161,22 +168,26 @@ def _read_rows(settings: config.Settings, timeout_s: float) -> list[dict]:
 def _write_copies(ctx, root: Path, newest: dict[str, dict], asked_ns: int, registered: list[str]) -> None:
     """Write `newest` (latest()) as the team's copies under `root`, and
     register each with `ctx` (None: write only), appending the names
-    registered to `registered`. A copy another read wrote since this one
-    asked (`asked_ns`) is that read's newer answer, and stays as it is. A copy
-    is replaced whole (os.replace), so Hermes, which reads a skill by its
-    path, never sees one half written, and one that has not changed is left.
-    Raises OSError when the folder cannot be locked or read."""
+    registered to `registered`. A read that asked (`asked_ns`) before the one
+    that last wrote the copies (ASKED_SUFFIX) writes nothing, removals
+    included, and registers the copies as they are: its answer is the older
+    one. A copy is replaced whole (os.replace), so Hermes, which reads a skill
+    by its path, never sees one half written, and one that has not changed is
+    left. Raises OSError when the folder cannot be locked or read."""
     with _locked(root, LOCK_WAIT_S):
-        # A skill the table no longer has must not load from its copy next
-        # time; a copy another load wrote since this one asked stays.
+        if _newest_asked(root) > asked_ns:
+            if ctx is not None:
+                registered.extend(_register_cached(ctx, root))
+            return
+        # A skill the table no longer has must not load from its copy next time.
         for copy in root.iterdir() if root.is_dir() else []:
-            if copy.name not in newest and _written_ns(copy) < asked_ns:
+            if copy.name not in newest:
                 shutil.rmtree(copy, ignore_errors=True)
         for name, row in sorted(newest.items()):
             try:
                 path = root / name / "SKILL.md"
                 about = {"description": str(row.get("description") or ""), "author": str(row.get("author") or "")}
-                if _written_ns(path.parent) <= asked_ns and not _same_copy(path, str(row["content"]), about):
+                if not _same_copy(path, str(row["content"]), about):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     _replace(path, str(row["content"]))
                     _replace(path.parent / ABOUT_FILE, json.dumps({**about, WRITTEN_KEY: time.time_ns()}))
@@ -186,6 +197,16 @@ def _write_copies(ctx, root: Path, newest: dict[str, dict], asked_ns: int, regis
             except Exception as e:
                 logger.info("infino: team skill %s %s: %s", name,
                             "not registered" if ctx is not None else "copy not written", e)
+        _replace(root.with_suffix(ASKED_SUFFIX), str(asked_ns))
+
+
+def _newest_asked(root: Path) -> int:
+    """When the read that last wrote the copies under `root` asked the
+    platform (ASKED_SUFFIX); 0 when none says (no read has written them)."""
+    try:
+        return int(root.with_suffix(ASKED_SUFFIX).read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0
 
 
 def _same_copy(path: Path, content: str, about: dict) -> bool:
@@ -205,35 +226,61 @@ def _replace(path: Path, text: str) -> None:
     os.replace(fresh, path)
 
 
-def _start_refresher(settings: config.Settings, root: Path, key: str) -> None:
+def _refreshing(key: str) -> bool:
+    """Whether this process's refresh thread keeps the copies of `key` current."""
+    running = _refreshers.get(key)
+    return running is not None and running.is_alive()
+
+
+def _start_refresher(home: Optional[Path], root: Path, key: str) -> None:
     """Start the thread that re-reads the team's skills every
     BACKGROUND_REFRESH_S, once per profile home and process. The next agent
     built gets the copies it writes."""
     with _refresh_lock:
-        running = _refreshers.get(key)
-        if running is not None and running.is_alive():
+        if _refreshing(key):
             return
-        thread = threading.Thread(target=_refresh_loop, args=(settings, root, key), name="infino-team-skills",
+        thread = threading.Thread(target=_refresh_loop, args=(home, root, key), name="infino-team-skills",
                                   daemon=True)
         _refreshers[key] = thread
     thread.start()
 
 
-def _refresh_loop(settings: config.Settings, root: Path, key: str) -> None:
+def _refresh_loop(home: Optional[Path], root: Path, key: str) -> None:
     """Re-read every BACKGROUND_REFRESH_S while this thread is the one for
-    `key` (one that is no longer, after a reset, stops)."""
-    while _refreshers.get(key) is threading.current_thread():
+    `key` (one that is no longer, after a reset, stops), and while the
+    sign-in still names the team whose copies `root` holds."""
+    def mine() -> bool:
+        return _refreshers.get(key) is threading.current_thread()
+
+    while mine():
         time.sleep(BACKGROUND_REFRESH_S)
-        if _refreshers.get(key) is threading.current_thread():
-            _refresh(settings, root)
+        if mine() and not _refresh(home, root):
+            with _refresh_lock:
+                if mine():
+                    del _refreshers[key]
+            return
 
 
-def _refresh(settings: config.Settings, root: Path) -> None:
+def _refresh(home: Optional[Path], root: Path) -> bool:
+    """Read the team's skills again and rewrite the copies under `root`;
+    False when the sign-in no longer reads into `root` (signed out, team
+    skills off, another team or platform), and the thread stops. The settings
+    are read again each time, as the provider reads them, so the read goes
+    through the provider's current backend: a stale sign-in would build a
+    backend of its own and retire the provider's (backend.for_settings)."""
+    try:
+        settings = config.load(home)
+    except Exception as e:  # unreadable for now: the next read tries again
+        logger.info("infino: team skills: could not read the settings: %s", e)
+        return True
+    if not settings.signed_in or not settings.team_skills or cache_root(settings, home) != root:
+        return False
     asked_ns = time.time_ns()
     try:
         _write_copies(None, root, latest(_read_rows(settings, BACKGROUND_TIMEOUT_S)), asked_ns, [])
     except Exception as e:  # the copies there stand; the next read tries again
         logger.info("infino: team skills could not be read again in the background: %s", e)
+    return True
 
 
 @contextmanager
@@ -255,15 +302,6 @@ def _locked(root: Path, wait_s: float) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
-
-
-def _written_ns(copy: Path) -> int:
-    """When a load wrote `copy` (its ABOUT_FILE says); 0 when it does not say
-    (an earlier version wrote it, or it is not a copy)."""
-    try:
-        return int(json.loads((copy / ABOUT_FILE).read_text()).get(WRITTEN_KEY) or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return 0
 
 
 def _register_cached(ctx, root: Path) -> list[str]:
