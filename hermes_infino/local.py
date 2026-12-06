@@ -314,12 +314,8 @@ class LocalStore:
         score (or the BM25 score), higher better."""
         db = self._connect()
         cols = [c for c in projection if c != "score"]
-        select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID])) + ", score"
-        filtered = f" WHERE {where}" if where else ""
-        keyword = db.query_sql(
-            f"SELECT {select} FROM bm25_search('{tables.MEMORY}', '{tables.MEMORY_TEXT_COLUMN}', "
-            f"{tables.sql_string(query.replace(chr(34), ' '))}, {int(k * FUSION_DEPTH)}){filtered} "
-            "ORDER BY score DESC").to_pylist()
+        keyword = self.keyword_search(tables.MEMORY, tables.MEMORY_TEXT_COLUMN, query,
+                                      k * FUSION_DEPTH, cols, db=db, where=where)
         model = embed.ready()
         if model is None or not self.has_vectors():
             return keyword[:k]
@@ -347,11 +343,19 @@ class LocalStore:
         best = sorted(fused, key=lambda i: -fused[i])[:k]
         return [{**rows[i], "score": fused[i]} for i in best]
 
-    def keyword_search(self, table: str, column: str, query: str, k: int, projection: list[str], db=None) -> list[dict]:
+    def keyword_search(self, table: str, column: str, query: str, k: int, projection: list[str], db=None,
+                       where: str = "") -> list[dict]:
         """The `k` best rows of `table` for `query` by BM25 over `column`,
-        with the columns of `projection` and their `row_id` and `score`
-        (higher better). `db` is a connection already open, if any."""
+        within `where` (a predicate on its columns) when given, with the
+        columns of `projection` and their `row_id` and `score` (higher
+        better). `db` is a connection already open, if any."""
         cols = [c for c in projection if c != "score"]
+        if where:
+            select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID])) + ", score"
+            return (db or self._connect()).query_sql(
+                f"SELECT {select} FROM bm25_search('{table}', '{column}', "
+                f"{tables.sql_string(query.replace(chr(34), ' '))}, {int(k)}) "
+                f"WHERE {where} ORDER BY score DESC").to_pylist()
         return (db or self._connect()).open_table(table).bm25_search(
             column, query, k, "or", list(dict.fromkeys(cols + [tables.ROW_ID, "score"]))).to_pylist()
 
