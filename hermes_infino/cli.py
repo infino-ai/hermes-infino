@@ -172,8 +172,10 @@ def _status(args) -> int:
             behind = src.store.count_after(src.table, marks.get(src.mark), int(time.time() * 1000))
         except Exception:
             behind = "?"
+        # With the model downloaded, rows behind wait for the cloud (`last
+        # sync` says why), not for the model.
         waits = (ask_cloud and isinstance(behind, int) and behind > 0
-                 and _embedded_here(b, src.database, src.table, embedded_here))
+                 and _embedded_here(b, src.database, src.table, embedded_here) and not _model_cached())
         print(f"   {src.table:<14} {behind} rows not in {src.database} yet"
               + (" (they wait for the local model: below)" if waits else ""))
     if any(embedded_here.values()):
@@ -202,6 +204,12 @@ def _embedded_here(b, database: str, table: str, seen: dict[tuple[str, str], boo
         except Exception:
             seen[key] = False
     return seen[key]
+
+
+def _model_cached() -> bool:
+    from . import embed
+
+    return embed.cached()
 
 
 def _local_model_state() -> str:

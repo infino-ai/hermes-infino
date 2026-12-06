@@ -218,6 +218,13 @@ SYSTEM_PROMPT_GATEWAY = (
 SYSTEM_PROMPT_NO_PERSONAL = (
     "This profile is shared, so no personal memory is kept here: do not save a person's private matters."
 )
+# What the agent is told of a memory saved in a group chat: it is the chat's,
+# recalled there alone (_kept_for, recall.py). Said in the tool's result, the
+# one place that knows the chat: a gateway builds the system prompt once, with
+# no chat. Without it the agent reported a group's note as "team memory", and
+# refused notes it took to reach every chat.
+GROUP_SAVE_NOTE = ("Kept for this chat: recalled here only, not in other chats. "
+                   "Teammates' agents can still read it with the Infino tools.")
 # Nor does a session several parties share, whoever's profile it is.
 SYSTEM_PROMPT_NO_PERSONAL_GROUP = (
     "Several parties share this conversation, so no personal memory is kept here: do not save a person's "
@@ -1344,7 +1351,7 @@ class InfinoMemoryProvider(MemoryProvider):
                     sender = self._sender()
                     self._append(tables.MEMORY, [self._memory_row(content, TEAM, "remember", chat,
                                                                   self._author if chat.owner_writes else sender)])
-                    return json.dumps({"ok": True, "scope": "this group chat (and the team)"})
+                    return json.dumps({"ok": True, "scope": "this chat", "note": GROUP_SAVE_NOTE})
                 scope = asked or self._default_scope()
                 if scope == PERSONAL and not self._keeps_personal(chat):
                     return json.dumps({"ok": False,
