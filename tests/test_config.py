@@ -17,7 +17,10 @@ from agent.secret_scope import (reset_multiplex_context, reset_secret_scope, set
                                 set_secret_scope)
 from hermes_cli import memory_setup
 from tools.mcp_tool_config import _load_mcp_config
-from tools.mcp_tool_transport import _stdio_launch
+try:
+    from tools.mcp_tool_transport import _stdio_launch
+except ImportError:  # Hermes 0.23.6 moved it
+    from tools.mcp.transport import _stdio_launch
 
 from hermes_infino import client, config
 from hermes_infino.backend import Backend
@@ -161,14 +164,14 @@ def test_without_hermes_home_the_home_is_the_users(home, monkeypatch):
 def test_the_home_follows_hermes_context_local_profile(home, tmp_path):
     other = tmp_path / "profile-b"
     other.mkdir()
-    token = hermes_constants._HERMES_HOME_OVERRIDE.set(str(other))
+    token = hermes_constants.set_hermes_home_override(str(other))
     try:
         assert hermes_constants.get_hermes_home() == other
         assert config.home() == other
         config.write_credentials({"api_key": "b-key", "team_database": "b-team"}, other)
         assert config.load().team_database == "b-team"  # the trace hooks' load, in profile b's turn
     finally:
-        hermes_constants._HERMES_HOME_OVERRIDE.reset(token)
+        hermes_constants.reset_hermes_home_override(token)
     assert config.load().team_database == ""
 
 
