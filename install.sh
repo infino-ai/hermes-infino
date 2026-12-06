@@ -197,6 +197,30 @@ find_hermes() {
     [ -n "$HERMES" ]
 }
 
+# The profile Hermes would pick by itself, when it is not $HERMES_HOME's: a
+# sticky `hermes profile use <name>` (active_profile in the Hermes root), which
+# Hermes follows unless told a profile or HERMES_HOME names one. Empty otherwise.
+sticky_profile() {
+    local name=""
+    [ "$(basename "$(dirname "$HERMES_HOME")")" = profiles ] && return 0
+    [ -f "$HERMES_HOME/active_profile" ] && name="$(tr -d '[:space:]' < "$HERMES_HOME/active_profile")"
+    [ "$name" = default ] || printf '%s' "$name"
+}
+
+# Hermes, run on $HERMES_HOME's profile, the one every path here is under: told
+# the default profile when another one is sticky, so the plugin, the config and
+# the files are all one profile's.
+run_hermes() {
+    if [ -n "$(sticky_profile)" ]; then "$HERMES" -p default "$@"; else "$HERMES" "$@"; fi
+}
+
+# Says so when the profile acted on is not the one Hermes has active.
+note_profile() {
+    local sticky
+    sticky="$(sticky_profile)"
+    [ -z "$sticky" ] || warn "Hermes's active profile is '$sticky'; this acts on the default profile ($HERMES_HOME). For '$sticky', run this again with HERMES_HOME=$HERMES_HOME/profiles/$sticky."
+}
+
 ensure_hermes() {
     if ! find_hermes; then
         say "Hermes Agent is not installed (no \`hermes\` on PATH or in ~/.local/bin)."
@@ -212,11 +236,12 @@ ensure_hermes() {
         fi
     fi
     local line version
-    line="$("$HERMES" --version 2>/dev/null | head -n 1 || true)"
+    line="$(run_hermes --version 2>/dev/null | head -n 1 || true)"
     version="$(version_of "$line")"
     [ -n "$version" ] || die "could not tell which Hermes this is (\`hermes --version\` said: ${line:-nothing})."
     at_least "$version" "$MIN_HERMES" \
         || die "Hermes $version is older than $MIN_HERMES, the oldest the plugin supports. Run \`hermes update\`, then this again."
+    note_profile
     if ! at_least "$TESTED_HERMES" "$version"; then
         warn "Hermes $version is newer than the newest release the plugin is tested on ($TESTED_HERMES)."
     fi
@@ -248,9 +273,9 @@ EOF
 ensure_node() {
     if ! find_node; then
         say "No Node.js $MIN_NODE or newer found (the Infino tools need it)."
-        if "$HERMES" pm --help >/dev/null 2>&1; then
+        if run_hermes pm --help >/dev/null 2>&1; then
             say "Asking Hermes to install its Node (hermes pm install node)..."
-            "$HERMES" pm install node </dev/null || true
+            run_hermes pm install node </dev/null || true
         fi
         find_node || die "install Node.js $MIN_NODE or newer (https://nodejs.org), or run \`hermes pm install node\`, then this again."
     fi
@@ -331,7 +356,7 @@ install_plugin() {
         # --ref pinned would stay on that commit. Removed first, it installs from
         # main and follows its updates again; its data and settings stay.
         step "Unpinning the plugin (an earlier --ref pinned it to a commit)"
-        "$HERMES" plugins remove "$PLUGIN_NAME" </dev/null || die "Hermes could not remove the pinned plugin."
+        run_hermes plugins remove "$PLUGIN_NAME" </dev/null || die "Hermes could not remove the pinned plugin."
     fi
     if [ -d "$HERMES_HOME/plugins/$PLUGIN_NAME" ]; then
         step "Updating the plugin (installed already: reinstalling $from)"
@@ -339,18 +364,18 @@ install_plugin() {
     else
         step "Installing the plugin ($from)"
     fi
-    "$HERMES" "${args[@]}" </dev/null || die "Hermes could not install the plugin; see its output above."
+    run_hermes "${args[@]}" </dev/null || die "Hermes could not install the plugin; see its output above."
     ok "plugin $PLUGIN_NAME installed and made the memory provider"
 }
 
 configure_tools() {
     step "Pointing Hermes at the Infino tools"
-    "$HERMES" config set "mcp_servers.$MCP_NAME.command" hermes </dev/null >/dev/null
-    "$HERMES" config set "mcp_servers.$MCP_NAME.args" '["infino", "mcp"]' </dev/null >/dev/null
-    "$HERMES" config set "mcp_servers.$MCP_NAME.env.INFINO_TOOLS" "$TOOLS_JS" </dev/null >/dev/null
-    "$HERMES" config set "mcp_servers.$MCP_NAME.env.INFINO_CLIENT" "$CLIENT_JS" </dev/null >/dev/null
-    "$HERMES" config set "mcp_servers.$MCP_NAME.connect_timeout" 120 </dev/null >/dev/null
-    ok "mcp_servers.$MCP_NAME set in $("$HERMES" config path 2>/dev/null || echo 'the Hermes config')"
+    run_hermes config set "mcp_servers.$MCP_NAME.command" hermes </dev/null >/dev/null
+    run_hermes config set "mcp_servers.$MCP_NAME.args" '["infino", "mcp"]' </dev/null >/dev/null
+    run_hermes config set "mcp_servers.$MCP_NAME.env.INFINO_TOOLS" "$TOOLS_JS" </dev/null >/dev/null
+    run_hermes config set "mcp_servers.$MCP_NAME.env.INFINO_CLIENT" "$CLIENT_JS" </dev/null >/dev/null
+    run_hermes config set "mcp_servers.$MCP_NAME.connect_timeout" 120 </dev/null >/dev/null
+    ok "mcp_servers.$MCP_NAME set in $(run_hermes config path 2>/dev/null || echo 'the Hermes config')"
 }
 
 # The name set before (in the profile's .env), if any.
@@ -372,13 +397,13 @@ set_name() {
         say "Teammates read each other's memories, and each memory names its author."
         NAME="$(ask "Your full name [$default]: " "$default")"
     fi
-    "$HERMES" config set INFINO_AUTHOR "$NAME" </dev/null >/dev/null
+    run_hermes config set INFINO_AUTHOR "$NAME" </dev/null >/dev/null
     ok "memories from this profile are by \"$NAME\" (change it: hermes config set INFINO_AUTHOR \"Your Name\")"
 }
 
 check_install() {
     step "Checking the install"
-    if "$HERMES" infino status </dev/null >/dev/null 2>&1; then
+    if run_hermes infino status </dev/null >/dev/null 2>&1; then
         ok "\`hermes infino status\` runs"
     else
         warn "\`hermes infino status\` failed; run it to see why."
@@ -395,7 +420,7 @@ offer_login() {
              yes_to "Sign in to Infino now, to share memory with your team? (later: hermes infino login) [y/N] " n || return 0 ;;
         yes) [ "$HAVE_TTY" = true ] || { warn "--login needs a terminal; run \`hermes infino login\` from one."; return 0; } ;;
     esac
-    "$HERMES" infino login </dev/tty || warn "not signed in; run \`hermes infino login\` to try again."
+    run_hermes infino login </dev/tty || warn "not signed in; run \`hermes infino login\` to try again."
     return 0
 }
 
@@ -423,6 +448,7 @@ install() {
 uninstall() {
     step "Uninstalling hermes-infino"
     find_hermes || warn "no \`hermes\` found: removing only the files this installer made."
+    note_profile
     if ! can_ask && [ "$ASSUME_YES" = false ]; then
         die "there is no terminal to confirm on; add --yes to uninstall without asking."
     fi
@@ -431,17 +457,17 @@ uninstall() {
     fi
     if [ -n "${HERMES:-}" ] && signed_in; then
         if can_ask && yes_to "Sign out of Infino first, revoking this machine's key? [Y/n] " y; then
-            "$HERMES" infino logout </dev/tty || warn "could not sign out; the key may still work. Revoke it in the Infino console."
+            run_hermes infino logout </dev/tty || warn "could not sign out; the key may still work. Revoke it in the Infino console."
         else
             warn "still signed in: the key in $HERMES_HOME/infino/credentials.json keeps working. Run \`hermes infino logout\` first, or revoke it in the Infino console."
         fi
     fi
     if [ -n "${HERMES:-}" ]; then
         if [ -d "$HERMES_HOME/plugins/$PLUGIN_NAME" ]; then
-            "$HERMES" plugins remove "$PLUGIN_NAME" </dev/null || warn "Hermes could not remove the plugin."
+            run_hermes plugins remove "$PLUGIN_NAME" </dev/null || warn "Hermes could not remove the plugin."
         fi
-        "$HERMES" config unset "mcp_servers.$MCP_NAME" </dev/null >/dev/null 2>&1 || true
-        "$HERMES" config unset INFINO_AUTHOR </dev/null >/dev/null 2>&1 || true
+        run_hermes config unset "mcp_servers.$MCP_NAME" </dev/null >/dev/null 2>&1 || true
+        run_hermes config unset INFINO_AUTHOR </dev/null >/dev/null 2>&1 || true
     fi
     rm -rf "$CLIENT_DIR"
     ok "plugin, Infino tools ($CLIENT_DIR) and their settings removed"

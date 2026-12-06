@@ -98,9 +98,11 @@ CATCH_UP_S = 60.0
 # A personal database's name: `<team><PERSONAL_PART><hex>`.
 PERSONAL_PART = "-personal-"
 # Random bytes in a new one's name (hex: twice as many characters), and hex
-# characters of the person's id in an account's.
+# characters of the person's id in an account's. The latter is taken as it
+# exists already, unchecked, so it must not collide: 32 (128 bits), where 8
+# (32 bits) let two ids share one database (user-20491 and user-32057 do).
 PERSONAL_RANDOM_BYTES = 4
-PERSONAL_ID_CHARS = 8
+PERSONAL_ID_CHARS = 32
 # What a key `login` mints is named: `hermes-<host>`.
 KEY_NAME_PREFIX = "hermes-"
 # Seconds `status` waits for the cloud to say how it searches memory.
@@ -127,6 +129,9 @@ ADD_PERSONAL_DATABASE = (f"To have a personal database without signing in again,
 # The sign-in's field listing the ids of keys `rotate` replaced but left
 # working through the platform's grace window.
 REPLACED_KEYS = "replaced_key_ids"
+# How a running Hermes restarts its Infino tools, which take the key only as
+# they start (the MCP server reads INFINO_API_KEY once).
+RESTART_HERMES = "`hermes gateway restart`, then open chats again"
 # What a refusal before anything happened ends with.
 NOTHING_SENT = "Nothing was created or sent."
 # The commands that change the sign-in, one at a time per profile
@@ -932,17 +937,20 @@ def _rotate(args) -> int:
     creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
     config.write_credentials(creds)
     say(f"Rotated {creds.get('key_name') or 'the key'}: the new key is in {config.credentials_path()}, with the "
-        "same name and reach. A running Hermes uses it within half a minute.")
+        "same name and reach. A running Hermes's memory and recall use it within half a minute; its Infino "
+        f"tools, which read the key once, when they start, use it once Hermes restarts ({RESTART_HERMES}).")
     if args.now:
         console.revoke_key(key_id)
         creds[REPLACED_KEYS].remove(key_id)
         if not creds[REPLACED_KEYS]:
             del creds[REPLACED_KEYS]
         config.write_credentials(creds)
-        say("The old key is revoked: it stops working within a minute.")
+        say("The old key is revoked: it stops working within a minute, and so do the Infino tools of a running "
+            f"Hermes until it restarts ({RESTART_HERMES}).")
     else:
-        say("The old key keeps working for a day (the platform's grace window), then expires, so nothing "
-            "running loses its connection. `hermes infino rotate --now` revokes it at once instead.")
+        say("The old key keeps working for a day (the platform's grace window), then expires: restart Hermes "
+            f"within the day ({RESTART_HERMES}) so its Infino tools keep working. `hermes infino rotate --now` "
+            "revokes it at once instead.")
     return 0
 
 

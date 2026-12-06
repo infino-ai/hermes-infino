@@ -930,6 +930,15 @@ def test_logout_revokes_the_replaced_keys_of_a_key_revoked_in_the_console(home, 
     assert "not found under this account" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("now", [[], ["--now"]])
+def test_rotate_says_to_restart_hermes_for_its_infino_tools(home, platform, tmp_path, terminal, capsys, now):
+    # The Infino tools take the key once, as they start: a revoked or expired
+    # old key fails their every call until Hermes restarts them.
+    signed_in_with_account(platform, terminal)
+    assert run("rotate", *now) == 0
+    assert "hermes gateway restart" in " ".join(capsys.readouterr().out.split())
+
+
 def test_rotate_now_leaves_nothing_for_logout_to_revoke(home, platform, tmp_path, terminal):
     signed_in_with_account(platform, terminal)
     assert run("rotate", "--now") == 0
@@ -1026,6 +1035,13 @@ def test_commands_that_only_read_the_sign_in_do_not_wait_for_one_that_changes_it
         assert login.is_alive()
     login.join()
     assert login.code == 0
+
+
+def test_two_accounts_never_share_a_personal_database():
+    # Eight hex characters of the id gave user-20491 and user-32057 one database,
+    # and the second account read the first's private conversations.
+    assert cli._personal_name_of(TEAM_DB, "user-20491") != cli._personal_name_of(TEAM_DB, "user-32057")
+    assert len(cli._personal_name_of(TEAM_DB, "user-1").rsplit("-", 1)[1]) == cli.PERSONAL_ID_CHARS == 32
 
 
 def test_rotate_without_a_terminal_changes_nothing(home, platform, tmp_path, terminal, monkeypatch, capsys):

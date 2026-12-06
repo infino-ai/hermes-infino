@@ -43,7 +43,7 @@ Signed in with your email and password, `login` makes a key named `hermes-<host>
 
 The key is shown once by the platform. `login` saves it in `$HERMES_HOME/infino/credentials.json`, readable only by you.
 
-Your personal database is named after the team database and your account, such as `hermes-team-personal-3f9a1c2e`, so it is never anyone else's. To name it yourself, add `--personal-database <name>`; to keep personal data on this machine only, add `--no-personal-database`. If it can't be created, you are still signed in, and personal data stays on your machine.
+Your personal database is named after the team database and your account, such as `hermes-team-personal-3f9a1c2e8b7d4a6f0c5e9b1d2a7f3c8e`, so it is never anyone else's. To name it yourself, add `--personal-database <name>`; to keep personal data on this machine only, add `--no-personal-database`. If it can't be created, you are still signed in, and personal data stays on your machine.
 
 ## Making a key yourself
 
@@ -72,7 +72,7 @@ The file `--api-key-file` reads holds the key alone, on one line: the `inf_...` 
 {
   "url": "https://api.platform.infino.ws",
   "team_database": "hermes-team",
-  "personal_database": "hermes-team-personal-3f9a1c2e",
+  "personal_database": "hermes-team-personal-3f9a1c2e8b7d4a6f0c5e9b1d2a7f3c8e",
   "api_key": "inf_...",
   "key_name": "hermes-laptop",
   "email": "dana@example.com",
@@ -98,7 +98,7 @@ What this machine keeps stays in `$HERMES_HOME/infino`, and anything not in the 
 hermes infino rotate
 ```
 
-`rotate` asks for your password and replaces the key with a new one, with the same name and the same reach, and saves it. You stay signed in: a running Hermes uses the new key within half a minute. The old key keeps working for a day (the platform's grace window), so nothing running loses its connection; `--now` revokes it at once. You can also rotate a key in the console; then sign out and in again with the new one.
+`rotate` asks for your password and replaces the key with a new one, with the same name and the same reach, and saves it. You stay signed in: a running Hermes's memory and recall use the new key within half a minute. Its Infino tools read the key once, when they start, so they use the new key after Hermes restarts (`hermes gateway restart`, then open chats again). The old key keeps working for a day (the platform's grace window): restart Hermes within the day. `--now` revokes the old key at once, so the Infino tools of a running Hermes stop working until it restarts. You can also rotate a key in the console; then sign out and in again with the new one.
 
 ## When the config or `.env` sets these
 
