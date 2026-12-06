@@ -34,6 +34,11 @@ INFINO_ENV = ("INFINO_API_KEY", "INFINO_TEAM_DATABASE", "INFINO_URL", "INFINO_PE
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
+    # The turn's gateway values (chats.session) fall back to the process environment, so a
+    # suite run from inside a Hermes session (an agent's terminal) would see that session's
+    # HERMES_SESSION_* values; each test starts outside any gateway turn, as in CI.
+    for name in [n for n in os.environ if n.startswith("HERMES_SESSION_")]:
+        monkeypatch.delenv(name)
     embed.use(fake_embed)
     monkeypatch.setattr(mirror, "SETTLE_MS", 0)
     monkeypatch.setattr(backend, "SETTLE_MS", 0)
