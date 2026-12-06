@@ -18,7 +18,7 @@ from agent.conversation_loop import _apply_context_engine_selection
 from plugins.context_engine import _EngineCollector
 
 import hermes_infino
-from hermes_infino import context, privacy, tables
+from hermes_infino import context, live, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
@@ -582,6 +582,37 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     rows = sorted(local_rows(tmp_path, tables.CONVERSATIONS), key=lambda r: r["seq"])
     stored = [r["tool_result"] for r in rows if r["role"] == "tool"]
     assert stored == [f"fix{i}:" + "x" * RESULT_CHARS for i in range(10)]
+
+
+@pytest.mark.parametrize("compacted", [True, False], ids=["compacted", "as it ran"])
+def test_a_reply_added_after_compaction_is_written_at_the_turns_end(home, tmp_path, compacted):
+    """The turn's messages were written as they happened; compaction then left
+    its oldest steps out of the history in place. A reply Hermes adds at the
+    turn's end, with no model request of its own, is still written, once,
+    numbered after the rest."""
+    _, provider = make_manager(tmp_path)
+    engine = compacting()
+    engine.on_session_start(SESSION, platform="cli")
+    steps = [m for i in range(30) for m in written(i)]
+    live.on_turn_start(session_id=SESSION, turn_id="t1", user_message="Review PR 144.")
+    for call, result in zip(steps[::2], steps[1::2]):
+        live.on_reply(session_id=SESSION, turn_id="t1", assistant_message=call)
+        live.on_tool_result(session_id=SESSION, turn_id="t1", tool_name="write_file",
+                            tool_call_id=result["tool_call_id"], result=result["content"])
+    history = request(results=0) + steps
+    if compacted:
+        history = engine.compress(history)
+        assert len(history) < 2 + len(steps)
+    reply = {"role": "assistant", "content": "Wrote every file."}
+    live.on_reply(session_id=SESSION, turn_id="t1", assistant_message=reply)
+    fallback = {"role": "assistant", "content": "I wrote the files; the review is done."}
+    provider.sync_turn("Review PR 144.", fallback["content"], session_id=SESSION,
+                       messages=[*history, reply, fallback])
+    provider._drain()
+    rows = sorted(local_rows(tmp_path, tables.CONVERSATIONS), key=lambda r: r["seq"])
+    assert [r["seq"] for r in rows] == list(range(1 + len(steps) + 2))
+    assert [r["content"] for r in rows[-2:]] == [reply["content"], fallback["content"]]
+    assert [r["tool_result"] for r in rows if r["role"] == "tool"] == ["Wrote it."] * 30
 
 
 def test_a_session_within_the_threshold_is_not_compacted():
