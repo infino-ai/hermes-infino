@@ -312,16 +312,19 @@ def _unwritten_from(turn: list[dict[str, Any]], written: list[dict[str, Any]]) -
     """Where the messages of `turn` not yet written start, after the
     `written` ones (live_message). A compaction (context.py, `fit`) may have
     left some of those out of the history, never the latest call or anything
-    after it: the turn is lined up on the last written message that names a
-    call. With none found, the written ones are the turn's first."""
-    for back, message in enumerate(reversed(written)):
-        key = _call_key(message)
-        if key is None:
-            continue
+    after it: the turn is lined up on the furthest of its messages that a
+    written one names a call of. Parallel calls' results are written as they
+    finish but kept in the history in call order, so the last written result
+    need not be its batch's last. With none found, the written ones are the
+    turn's first."""
+    keys = [_call_key(m) for m in written]
+    named = {k for k in keys if k is not None}
+    # Written after the last message that names a call: a plain reply.
+    back = next((b for b, k in enumerate(reversed(keys)) if k is not None), None)
+    if back is not None:
         for i in range(len(turn) - 1, -1, -1):
-            if _call_key(turn[i]) == key:
+            if _call_key(turn[i]) in named:
                 return i + 1 + back
-        break
     return len(written)
 
 
