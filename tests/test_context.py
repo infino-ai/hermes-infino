@@ -138,8 +138,24 @@ def test_what_infino_returned_goes_best_first_each_once_within_the_budget():
 
 
 def test_what_the_request_carries_already_is_not_carried_twice():
-    block = context.context_block([found_row(4, "carried"), found_row(5, "new")], SESSION, carried="x carried y")
-    assert "\nnew" in block and "\ncarried" not in block
+    messages = [
+        {"role": "system", "content": "You review pull requests."},
+        {"role": "user", "content": "Review PR 144."},
+        {"role": "assistant", "content": "Reviewed."},
+        {"role": "user", "content": "Now look at the book and fix it."},
+        {"role": "assistant", "content": "Checking the list [] first.", "tool_calls": [
+            {"id": "call_0", "type": "function",
+             "function": {"name": "read_file", "arguments": '{"path": "src/fix0.ts"}'}}]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "fixed"},
+    ]
+    rows = [found_row(4, "ok"), found_row(5, "[]"), found_row(6, "fixed"), found_row(7, "new")]
+    out = context.select(messages, SESSION, answer(*rows))
+    assert out is not None
+    block = ask_text(out, -1)
+    assert "\nok" in block  # in "look" and "book", but not a message text of its own
+    assert "\n[]" in block  # in "Checking the list [] first.", not a message text of its own
+    assert "\nnew" in block
+    assert "\nfixed" not in block  # the request's own tool result is not carried twice
 
 
 def test_an_assistant_rows_calls_go_with_its_text():
