@@ -877,13 +877,22 @@ def _logout(args) -> int:
     if not revoke and key_id:
         say("The key still works on the platform: revoke it in the Infino console, or sign in again and out with "
             "`hermes infino logout`.")
+        # Revoking them asks for the password, which --keep-key and a logout
+        # with no terminal do without; they expire with their grace window.
+        replaced = len(creds.get(REPLACED_KEYS, []))
+        if replaced:
+            say(f"So {'do' if replaced > 1 else 'does'} the {replaced} key{'s' if replaced > 1 else ''} `rotate` "
+                "replaced here, until the platform's grace window ends (within a day); the Infino console "
+                "revokes them sooner.")
     return 0
 
 
 def _revoke_replaced(console: Console, creds: dict) -> None:
     """Revoke the keys `rotate` replaced here that still work out their grace
-    window, so signing out leaves no key of this sign-in working. One gone
-    already (expired, or revoked in the console) is fine."""
+    window, so a logout that revokes leaves no key of this sign-in working.
+    One gone already (expired, or revoked in the console) is fine. A logout
+    that keeps the key (--keep-key, or no terminal to ask the password on)
+    keeps these too, and says so: they expire within a day."""
     replaced = creds.get(REPLACED_KEYS, [])
     for old_id in replaced:
         try:

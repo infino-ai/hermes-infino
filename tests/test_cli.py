@@ -944,6 +944,16 @@ def test_rotate_says_to_restart_hermes_for_its_infino_tools(home, platform, tmp_
     assert "hermes gateway restart" in " ".join(capsys.readouterr().out.split())
 
 
+def test_logout_keep_key_says_the_keys_rotate_replaced_still_work(home, platform, tmp_path, terminal, capsys):
+    signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0 and run("rotate") == 0
+    capsys.readouterr()
+    assert run("logout", "--keep-key") == 0
+    assert len(platform.minted) == 3 and config.read_credentials(tmp_path) == {}  # nothing revoked, no password
+    out = " ".join(capsys.readouterr().out.split())
+    assert "So do the 2 keys `rotate` replaced here" in out
+
+
 def test_rotate_now_leaves_nothing_for_logout_to_revoke(home, platform, tmp_path, terminal):
     signed_in_with_account(platform, terminal)
     assert run("rotate", "--now") == 0
