@@ -336,8 +336,8 @@ in the profile's `config.yaml`, and Hermes uses it from the next session on.
 Before every model request, the engine asks Infino for the agent's current step (its last message and the calls in it, or the ask it hasn't answered yet). The question is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session in the same statement, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). The request is then:
 
 - the system prompt;
-- the ask the agent is working on, with what Infino returned under it, best first, up to about 240,000 characters;
-- the current step: the agent's last message and the results of its calls.
+- the running turn: the ask the agent is working on and every step since, whole up to about 240,000 characters; past that, its oldest call results are left in Infino, each replaced by a line naming its call;
+- at the end, what Infino returned for the current step, best first, up to about 40,000 characters.
 
 Everything in between is in Infino, and the agent reads any of it back with `infino_sql`. On a gateway, where a turn is written when it ends, the running turn goes whole and only earlier turns are replaced. Hermes's saved history isn't changed. Each search waits at most 5 seconds; one that fails, times out, or finds nothing of the session leaves the request as Hermes built it. On a deployment without the triage pass, the search's own order is used. A profile that isn't signed in searches nothing, and its requests go as Hermes built them.
 
