@@ -504,6 +504,37 @@ def test_compaction_brings_the_session_within_the_models_context(steps):
     assert engine.compress(out) == out  # within the budget: nothing more to take out
 
 
+@pytest.mark.parametrize("prompt_chars", [56_000, 100], ids=["large prompt", "small prompt"])
+def test_compaction_leaves_room_for_the_prompt_hermes_sends_with_the_history(prompt_chars):
+    """Hermes hands compress() the history alone, with its estimate of the
+    whole request (the system prompt and tools too) as `current_tokens`: the
+    history is brought within what the prompt leaves of the budget. A prompt
+    that leaves room for the history takes nothing out of it."""
+    from agent.conversation_compression import _resolve_compress_call
+    from agent.model_metadata import estimate_request_tokens_rough
+
+    system = "p" * prompt_chars  # 14,000 tokens of a 20,000-token context when large
+    history = request(results=8, chars=3_000)[1:]  # 6,468 tokens: within the budget alone
+    engine = compacting()
+    agent = MagicMock()
+    agent.context_compressor = engine
+    before = estimate_request_tokens_rough(history, system_prompt=system)
+    compress, kwargs = _resolve_compress_call(agent, approx_tokens=before, focus_topic=None, force=True,
+                                              memory_context="", bypass_cooldown=False)
+    out = compress(history, **kwargs)
+    if prompt_chars < 1_000:
+        assert out == history
+        return
+    after = estimate_request_tokens_rough(out, system_prompt=system)
+    assert before > engine.context_length and after < engine.context_length
+    # As little as can go: the ask, with its line, and the current step.
+    assert after <= estimate_request_tokens_rough([history[0], *history[-2:]], system_prompt=system) + 200
+    assert ask_text(out, 0).startswith("Review PR 144.") and out[-2:] == history[-2:]
+    compress, kwargs = _resolve_compress_call(agent, approx_tokens=after, focus_topic=None, force=True,
+                                              memory_context="", bypass_cooldown=False)
+    assert compress(out, **kwargs) == out
+
+
 def test_compaction_within_the_budget_takes_out_only_what_a_request_does():
     messages = request(results=30)
     planned = context.fit(messages, SESSION)

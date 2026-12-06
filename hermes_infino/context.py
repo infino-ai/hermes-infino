@@ -37,11 +37,11 @@ its results is left out, and only the earlier turns are.
 `compress()`, which Hermes calls only when a request would still not fit the
 model's context, makes no model call: it leaves out of the saved history what
 select() leaves out of a request, the earlier turns with a line on the ask
-saying where they are, once Infino holds the session. While the history is
-still over FIT_TO_THRESHOLD of Hermes's threshold (in tokens, as Hermes
-estimates them), more of the running turn's oldest results, then its oldest
-steps, are left in Infino too; never its ask or current step, nor on a
-gateway any of it.
+saying where they are, once Infino holds the session. While the request (the
+history, and the system prompt and tools Hermes sends with it) is still over
+FIT_TO_THRESHOLD of Hermes's threshold (in tokens, as Hermes estimates them),
+more of the running turn's oldest results, then its oldest steps, are left in
+Infino too; never its ask or current step, nor on a gateway any of it.
 
 It is the profile's engine by default: loading the plugin sets `context.engine:
 infino` in the profile's config.yaml when the profile has chosen no engine
@@ -387,19 +387,19 @@ def _within(messages: list[dict[str, Any]], session: str, plan: tuple[int, int, 
     return sorted(results), dropped
 
 
-def fit(messages: list[dict[str, Any]], session: str, budget_tokens: int = 0,
+def fit(messages: list[dict[str, Any]], session: str, budget_tokens: Optional[int] = None,
         gateway: bool = False) -> list[dict[str, Any]]:
     """The saved history without what select() leaves in Infino, and a line
     on the ask saying where the messages left out are. While that is over
-    `budget_tokens` (as Hermes estimates them, _tokens), more of the running
-    turn is left in Infino (_within), except on a `gateway`, where the
-    running turn is in Infino nowhere yet."""
+    `budget_tokens` (as Hermes estimates them, _tokens; at or under zero, as
+    little as can go), more of the running turn is left in Infino (_within),
+    except on a `gateway`, where the running turn is in Infino nowhere yet."""
     plan = _plan(messages, gateway)
     if plan is None:
         return messages
     head, ask, out = plan
     dropped: list[int] = []
-    if budget_tokens > 0 and not gateway:
+    if budget_tokens is not None and not gateway:
         out, dropped = _within(messages, session, plan, budget_tokens)
     left = ask - head + len(dropped)
     if not left and not out:
@@ -516,7 +516,10 @@ class InfinoContextEngine(ContextEngine):
                  ) -> list[dict[str, Any]]:
         """The session within the model's context, with no model call: what
         select() leaves in Infino is left out of the saved history too (fit),
-        once Infino holds the session. Otherwise it stays as it is."""
+        once Infino holds the session. Otherwise it stays as it is.
+        `current_tokens` is Hermes's estimate of the whole request: the
+        system prompt and tool schemas Hermes adds to `messages` take their
+        share of the budget first."""
         self.compression_count += 1
         query = step_query(messages)
         try:
@@ -526,7 +529,11 @@ class InfinoContextEngine(ContextEngine):
             rows = None
         if not rows:
             return messages
-        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD), self._gateway())
+        budget = None
+        if self.threshold_tokens:
+            overhead = max(0, (current_tokens or 0) - _tokens(messages))
+            budget = int(self.threshold_tokens * FIT_TO_THRESHOLD) - overhead
+        return fit(messages, self._session_id, budget, self._gateway())
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None
                 ) -> Optional[list[dict]]:
