@@ -350,14 +350,17 @@ class LocalStore:
         columns of `projection` and their `row_id` and `score` (higher
         better). `db` is a connection already open, if any."""
         cols = [c for c in projection if c != "score"]
+        # A quoted part is a phrase, which a `content` index without token
+        # positions refuses, and the whole search with it.
+        terms = query.replace(chr(34), " ")
         if where:
             select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID])) + ", score"
             return (db or self._connect()).query_sql(
                 f"SELECT {select} FROM bm25_search('{table}', '{column}', "
-                f"{tables.sql_string(query.replace(chr(34), ' '))}, {int(k)}) "
+                f"{tables.sql_string(terms)}, {int(k)}) "
                 f"WHERE {where} ORDER BY score DESC").to_pylist()
         return (db or self._connect()).open_table(table).bm25_search(
-            column, query, k, "or", list(dict.fromkeys(cols + [tables.ROW_ID, "score"]))).to_pylist()
+            column, terms, k, "or", list(dict.fromkeys(cols + [tables.ROW_ID, "score"]))).to_pylist()
 
     def query_sql(self, sql: str) -> list[dict]:
         return self._connect().query_sql(sql).to_pylist()

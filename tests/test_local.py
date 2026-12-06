@@ -157,6 +157,16 @@ def test_keyword_recall_without_vectors(keyword_store):
     assert [h["content"] for h in hits] == ["the deploy freeze starts December 20"]
 
 
+def test_a_quoted_question_is_searched_without_its_phrase(keyword_store):
+    """A quoted part of a question is a phrase, which a `content` index
+    without token positions refuses; the unfiltered keyword leg strips it,
+    as the filtered statement does."""
+    keyword_store.append(tables.MEMORY, [{"content": "the deploy freeze starts December 20"},
+                                         {"content": "lunch is at noon"}])
+    hits = keyword_store.search_memory('what did "deploy freeze" mean', 5, PROJECTION)
+    assert [h["content"] for h in hits] == ["the deploy freeze starts December 20"]
+
+
 def test_the_vector_leg_finds_a_memory_with_no_word_in_common(store):
     embed.use(synonym_embed)
     store.append(tables.MEMORY, [{"content": "automobile"}, {"content": "lunch is at noon"}])
