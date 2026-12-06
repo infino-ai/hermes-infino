@@ -314,6 +314,35 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     assert searched(platform) == {TEAM_DB}  # hybrid, refused for a keyword-only table, then keyword
 
 
+def test_a_400_about_the_query_does_not_turn_hybrid_off(env, platform):
+    """A ranked search's 400 about the request (here the triage pass's) leaves
+    the vector leg in place for the session's next steps."""
+    platform.databases.setdefault(TEAM_DB, {})[tables.CONVERSATIONS] = [
+        found_row(4, "recordApplied writes the record")]
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = tables.CONVERSATIONS_SCHEMA
+    platform.rerank_supported = True
+    platform.rerank_statuses = [400]  # "scripted": nothing about the vector leg
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    assert [r["seq"] for r in engine._search("recordApplied", SESSION)] == [4]
+    assert not engine._keyword_only
+    engine._search("recordApplied", SESSION)
+    assert len(platform.hybrid_bodies) == 1  # the next step asks hybrid again
+
+
+def test_a_refusal_of_the_vector_leg_turns_hybrid_off(env, platform):
+    """A keyword-only conversations table has no vector leg: one refusal, then
+    the engine searches by keyword for the rest of the session."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record")])
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    assert [r["seq"] for r in engine._search("recordApplied", SESSION)] == [4]
+    assert engine._keyword_only
+    before = len(platform.hybrid_bodies)
+    assert [r["seq"] for r in engine._search("recordApplied", SESSION)] == [4]
+    assert len(platform.hybrid_bodies) == before  # it is not asked again
+
+
 def test_a_statement_naming_a_column_the_table_lacks_is_refused(env, platform):
     """As the platform refuses it: the fake checks a statement's columns
     against the table's, so a search the real table would refuse fails here too."""

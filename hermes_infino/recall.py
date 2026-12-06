@@ -99,6 +99,14 @@ EMBED_CLOSE = '"}}'
 Mark = Optional[tuple[int, str]]
 
 
+def vector_leg_refused(error: InfinoError) -> bool:
+    """Whether a refusal says the table's vector leg cannot run: a 403 holds
+    for the table; a 400 only when it names the vector leg (any other 400 is
+    about this query); a 503 is transient."""
+    return error.status == 403 or (error.status == 400 and any(
+        w in error.message.lower() for w in NO_VECTOR_WORDS))
+
+
 @dataclass(frozen=True)
 class Source:
     scope: str                                  # team | personal
@@ -253,7 +261,7 @@ class Recaller:
                             e.status)
                 # 403 holds for the table; a 400 only when it names the vector
                 # leg (any other 400 is about this query); 503 is transient.
-                if e.status == 403 or (e.status == 400 and any(w in e.message.lower() for w in NO_VECTOR_WORDS)):
+                if vector_leg_refused(e):
                     self._keyword_only.add((database, table))
         try:
             return self._cloud.query_sql(database, search_sql(table, query, k, projection, where),
