@@ -7,6 +7,7 @@ step; compaction makes no model call."""
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 import time
 from unittest.mock import MagicMock
@@ -20,6 +21,7 @@ import hermes_infino
 from hermes_infino import context, privacy, tables
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
+from agent.model_metadata import estimate_messages_tokens_rough
 from agent.tool_dispatch_helpers import make_tool_result_message
 from hermes_state_registry import acquire, release_or_close
 
@@ -426,9 +428,9 @@ def test_the_engine_is_not_hermess_compressor():
     assert isinstance(engine, ContextEngine) and not isinstance(engine, ContextCompressor)
 
 
-def compacting(rows=(ROW,)) -> InfinoContextEngine:
+def compacting(rows=(ROW,), context_length: int = 20_000) -> InfinoContextEngine:
     engine = InfinoContextEngine()
-    engine.update_model(model="test-model", context_length=20_000)
+    engine.update_model(model="test-model", context_length=context_length)
     engine.bind_session_state(session_id=SESSION)
     engine._search = lambda query, session, messages=None: list(rows)
     return engine
@@ -437,9 +439,10 @@ def compacting(rows=(ROW,)) -> InfinoContextEngine:
 def test_compaction_leaves_in_infino_what_a_request_does():
     """Hermes compacts only when a request would not fit the model's context.
     The engine leaves out of the saved history what every request leaves out:
-    a large turn's oldest results, as lines; no call is parted from its result."""
+    a large turn's oldest results, as lines; no call is parted from its result.
+    A model whose context holds the rest takes nothing more out."""
     messages = request(results=30)
-    engine = compacting()
+    engine = compacting(context_length=200_000)
     out = engine.compress(messages)
     assert engine.compression_count == 1
     assert len(out) == len(messages) and out[:2] == messages[:2]
@@ -450,10 +453,66 @@ def test_compaction_leaves_in_infino_what_a_request_does():
 def test_compaction_leaves_the_earlier_turns_in_infino_with_a_line():
     messages = running_turn()
     ask = messages.index({"role": "user", "content": "Now fix it."})
-    out = compacting().compress(messages)
+    out = compacting(context_length=200_000).compress(messages)
     assert out[0] == messages[0] and out[2:] == messages[ask + 1:]
     assert ask_text(out).startswith(f"Now fix it.\n\n[{ask - 1} " + context.LEFT_OUT_MARK)
     assert tables.session_sql(tables.sql_string(SESSION)) in ask_text(out)
+
+
+def written(i: int) -> list[dict]:
+    """A step whose call carries the cost: a file written, answered with a short line."""
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"call_{i}", "type": "function",
+                 "function": {"name": "write_file", "arguments": json.dumps(
+                     {"path": f"src/file{i}.ts", "content": "x" * 10_000})}}]},
+            {"role": "tool", "tool_call_id": f"call_{i}", "content": "Wrote it."}]
+
+
+def screenshot(i: int) -> list[dict]:
+    """A step whose result carries the cost: an image, with a short line of text."""
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"call_{i}", "type": "function",
+                 "function": {"name": "browser_screenshot", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"call_{i}", "content": [
+                {"type": "text", "text": "The page."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]
+
+
+@pytest.mark.parametrize("steps", [
+    lambda: request(results=30),
+    lambda: request(results=0) + [m for i in range(30) for m in written(i)],
+    lambda: request(results=0) + [m for i in range(30) for m in screenshot(i)],
+], ids=["results", "call arguments", "images"])
+def test_compaction_brings_the_session_within_the_models_context(steps):
+    """A turn larger than a small model's context is brought within the
+    engine's share of Hermes's threshold, as Hermes counts it (call arguments
+    and images too): its oldest results, then its oldest steps, are left in
+    Infino. The prompt, the ask and the current step stay, and no call is
+    parted from its result."""
+    messages = steps()
+    engine = compacting()
+    assert estimate_messages_tokens_rough(context.fit(messages, SESSION)) > engine.threshold_tokens
+    out = engine.compress(messages)
+    budget = int(engine.threshold_tokens * context.FIT_TO_THRESHOLD)
+    assert estimate_messages_tokens_rough(out) <= max(budget, estimate_messages_tokens_rough(
+        [messages[0], messages[1], *messages[-2:]]) + 200)  # the line on the ask
+    assert estimate_messages_tokens_rough(out) < engine.threshold_tokens
+    assert out[0] == messages[0] and ask_text(out).startswith("Review PR 144.")
+    assert out[-2:] == messages[-2:]  # the current step, whole
+    ids = {c["id"] for m in out if m["role"] == "assistant" for c in m.get("tool_calls") or ()}
+    assert ids == {m["tool_call_id"] for m in out if m["role"] == "tool"}
+    assert engine.compress(out) == out  # within the budget: nothing more to take out
+
+
+def test_compaction_within_the_budget_takes_out_only_what_a_request_does():
+    messages = request(results=30)
+    planned = context.fit(messages, SESSION)
+    assert context.fit(messages, SESSION, estimate_messages_tokens_rough(planned)) == planned
+    small = request(results=3)
+    assert context.fit(small, SESSION, estimate_messages_tokens_rough(small)) == small
+    # One token over: the oldest result goes first, before any step.
+    out = context.fit(small, SESSION, estimate_messages_tokens_rough(small) - 1)
+    assert len(out) == len(small) and [left_out(c) for c in tool_contents(out)] == [True, False, False]
 
 
 def test_compaction_without_an_answer_from_infino_keeps_the_session():
@@ -482,7 +541,9 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     out = engine.compress(messages)
     assert ask_text(out).startswith("Now fix it.")  # its ask, with a line on the turns left in Infino
     if where == "cli":
-        assert [left_out(c) for c in tool_contents(out)] == [True] * 4 + [False] * 6
+        # Written as it ran: everything before the current step can go, as the budget needs.
+        assert tool_contents(out)[-1] == messages[-1]["content"]
+        assert all(left_out(c) for c in tool_contents(out)[:-1])
         return
     assert out[2:] == messages[ask + 1:]  # the turn, as it was
     provider.sync_turn("Now fix it.", "Fixed.", session_id=SESSION, messages=out[1:])

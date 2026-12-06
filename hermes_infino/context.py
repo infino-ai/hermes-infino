@@ -37,7 +37,11 @@ its results is left out, and only the earlier turns are.
 `compress()`, which Hermes calls only when a request would still not fit the
 model's context, makes no model call: it leaves out of the saved history what
 select() leaves out of a request, the earlier turns with a line on the ask
-saying where they are, once Infino holds the session.
+saying where they are, once Infino holds the session. While the history is
+still over FIT_TO_THRESHOLD of Hermes's threshold (in tokens, as Hermes
+estimates them), more of the running turn's oldest results, then its oldest
+steps, are left in Infino too; never its ask or current step, nor on a
+gateway any of it.
 
 It is the profile's engine by default: loading the plugin sets `context.engine:
 infino` in the profile's config.yaml when the profile has chosen no engine
@@ -54,6 +58,7 @@ import time
 from typing import Any, Callable, Optional
 
 from agent.context_engine import ContextEngine
+from agent.model_metadata import estimate_messages_tokens_rough
 from agent.tool_dispatch_helpers import make_tool_result_message
 
 from . import backend, chats, config, privacy, tables
@@ -76,6 +81,9 @@ MIN_ELIDE_CHARS = 2_000
 # 10,000 tokens). It goes at the end of the request, after everything the
 # provider's prompt cache holds.
 CONTEXT_CHARS = 40_000
+# compress() brings the saved history within this share of Hermes's
+# compaction threshold, so the next steps do not compact it again at once.
+FIT_TO_THRESHOLD = 0.5
 # How much of a call's arguments a line or a row of the context repeats.
 ARGS_CHARS = 300
 
@@ -335,15 +343,71 @@ def select(messages: list[dict[str, Any]], session: str = "",
     return [*kept, {"role": "user", "content": block}]
 
 
-def fit(messages: list[dict[str, Any]], session: str, gateway: bool = False) -> list[dict[str, Any]]:
+def _tokens(messages: list[dict[str, Any]]) -> int:
+    """`messages` in tokens as Hermes estimates them for its compaction
+    threshold: their calls' arguments and their images too, not their text alone."""
+    return estimate_messages_tokens_rough(messages)
+
+
+def _within(messages: list[dict[str, Any]], session: str, plan: tuple[int, int, list[int]],
+            budget_tokens: int) -> tuple[list[int], list[int]]:
+    """What else of the running turn is left in Infino to bring `messages`
+    within `budget_tokens`, once `plan` is: (every result left out, oldest
+    first, then the oldest whole steps), never the ask or the current step."""
+    head, ask, out = plan
+    calls = _calls(messages)
+    over = _tokens(_kept(messages, session, plan)) - budget_tokens
+    results = list(out)
+    current = _current(messages)
+    for i in range(ask + 1, current):
+        if over <= 0:
+            break
+        m = messages[i]
+        if m.get("role") != "tool" or i in out:
+            continue
+        name, args = calls.get(str(m.get("tool_call_id", "")), ("", ""))
+        line = {**m, "content": elided(name, args, len(_text(m.get("content"))), session)}
+        saved = _tokens([m]) - _tokens([line])
+        if saved > 0:
+            results.append(i)
+            over -= saved
+    dropped: list[int] = []
+    after = _kept(messages, session, (head, ask, results))
+    i, last = ask + 1, current - 1  # the current step's call stays with its results
+    while over > 0 and i < last:
+        if messages[i].get("role") != "assistant":
+            i += 1
+            continue
+        end = i + 1
+        while end < last and messages[end].get("role") == "tool":
+            end += 1
+        dropped.extend(range(i, end))
+        over -= _tokens(after[head + i - ask:head + end - ask])
+        i = end
+    return sorted(results), dropped
+
+
+def fit(messages: list[dict[str, Any]], session: str, budget_tokens: int = 0,
+        gateway: bool = False) -> list[dict[str, Any]]:
     """The saved history without what select() leaves in Infino, and a line
-    on the ask saying where the earlier turns are."""
+    on the ask saying where the messages left out are. While that is over
+    `budget_tokens` (as Hermes estimates them, _tokens), more of the running
+    turn is left in Infino (_within), except on a `gateway`, where the
+    running turn is in Infino nowhere yet."""
     plan = _plan(messages, gateway)
-    if plan is None or (plan[1] == plan[0] and not plan[2]):
+    if plan is None:
         return messages
-    head, ask, _ = plan
-    note = f"[{ask - head} {LEFT_OUT_MARK}; {_where(session)}.]" if ask > head else ""
-    return _kept(messages, session, plan, note)
+    head, ask, out = plan
+    dropped: list[int] = []
+    if budget_tokens > 0 and not gateway:
+        out, dropped = _within(messages, session, plan, budget_tokens)
+    left = ask - head + len(dropped)
+    if not left and not out:
+        return messages
+    note = f"[{left} {LEFT_OUT_MARK}; {_where(session)}.]" if left else ""
+    kept = _kept(messages, session, (head, ask, out), note)
+    gone = {head + i - ask for i in dropped}
+    return [m for j, m in enumerate(kept) if j not in gone]
 
 
 def _client(s: config.Settings, deadline: float) -> InfinoClient:
@@ -460,7 +524,9 @@ class InfinoContextEngine(ContextEngine):
         except Exception as e:  # no answer: nothing is known to be in Infino
             logger.info("infino: the context search failed (%s); the session stays as it is", e)
             rows = None
-        return fit(messages, self._session_id, self._gateway()) if rows else messages
+        if not rows:
+            return messages
+        return fit(messages, self._session_id, int(self.threshold_tokens * FIT_TO_THRESHOLD), self._gateway())
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None
                 ) -> Optional[list[dict]]:
