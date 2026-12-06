@@ -58,6 +58,7 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 
 from . import backend, chats, config, privacy, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
+from .recall import search_sql as recall_search_sql
 from .recall import vector_leg_refused
 from .traces import scrub
 
@@ -228,13 +229,11 @@ def search_sql(query: str, sessions: tuple[str, ...], vector: bool = True, k: in
     service embedding the query in its `{{q:"..."}}` placeholder), or with no
     `vector`, `bm25_search`, filtered to the sessions in the same statement.
     `query` holds no double quote (_query), so it cannot end the placeholder."""
-    terms = tables.sql_string(query)
-    relation = (f"hybrid_search('{tables.CONVERSATIONS}', 'tool_result', {terms}, '{tables.EMBEDDING_COLUMN}', "
-                f'{{{{q:"{query}"}}}}, {k})' if vector
-                else f"bm25_search('{tables.CONVERSATIONS}', 'tool_result', {terms}, {k})")
     listed = ", ".join(tables.sql_string(x) for x in sessions)
-    return (f"SELECT {', '.join(FOUND_COLUMNS)} FROM {relation} "
-            f"WHERE session_id IN ({listed}) ORDER BY score DESC LIMIT {k}")
+    return recall_search_sql(tables.CONVERSATIONS, query, k, FOUND_COLUMNS,
+                             where=f"session_id IN ({listed})",
+                             vector_field=tables.EMBEDDING_COLUMN if vector else None,
+                             text_column="tool_result")
 
 
 def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:

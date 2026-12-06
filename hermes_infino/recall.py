@@ -135,24 +135,24 @@ def visible_sql(chat: chats.Chat, people: Optional[tuple[str, ...]] = None) -> s
 
 
 def search_sql(table: str, query: str, k: int, projection: list[str], where: str = "",
-               vector_field: Optional[str] = None, vector: Optional[list[float]] = None) -> str:
+               vector_field: Optional[str] = None, vector: Optional[list[float]] = None,
+               text_column: str = tables.MEMORY_TEXT_COLUMN) -> str:
     """One statement that ranks `table`'s rows for `query` within `where`:
-    `hybrid_search` over the memory text and `vector_field` (the question
+    `hybrid_search` over `text_column` and `vector_field` (the question
     embedded by the service in its `{{q:"..."}}` placeholder, or `vector`,
     embedded here), or with no `vector_field`, `bm25_search`. The terms hold
     no double quote: a quoted part of them is a phrase, which a `content`
     index without token positions refuses, and the whole search with it."""
     terms = tables.sql_string(query.replace('"', " "))
-    text = tables.MEMORY_TEXT_COLUMN
     if vector_field is None:
-        relation = f"bm25_search('{table}', '{text}', {terms}, {k})"
+        relation = f"bm25_search('{table}', '{text_column}', {terms}, {k})"
     else:
         if vector is not None:
             embedded = "'" + ",".join(repr(float(x)) for x in vector) + "'"
         else:
             spoken = query.replace('"', " ") if EMBED_CLOSE in query else query
             embedded = f'{{{{q:"{spoken}"}}}}'
-        relation = f"hybrid_search('{table}', '{text}', {terms}, '{vector_field}', {embedded}, {k})"
+        relation = f"hybrid_search('{table}', '{text_column}', {terms}, '{vector_field}', {embedded}, {k})"
     filtered = f" WHERE {where}" if where else ""
     return f"SELECT {', '.join(projection)} FROM {relation}{filtered} ORDER BY score DESC LIMIT {k}"
 
