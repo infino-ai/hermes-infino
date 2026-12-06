@@ -753,7 +753,10 @@ def test_a_one_shot_runs_end_pushes_the_last_turn_still_queued_at_its_end(env, p
     monkeypatch.setattr(p, "sync_turn",
                         lambda *args, **kwargs: (ended.wait(WRITE_WAIT_S), real_sync(*args, **kwargs)))
     mgr.sync_all(*LAST_TURN, session_id="s1")
-    oneshot._close_agent(hermes_agent(mgr), None)
+    if hasattr(oneshot, "_close_agent"):
+        oneshot._close_agent(hermes_agent(mgr), None)
+    else:  # Hermes 0.23.6 ends a one-shot run through the CLI's own exit
+        cli_exit(hermes_agent(mgr))
     assert pushed_turn(platform) == sorted(LAST_TURN)
 
 
