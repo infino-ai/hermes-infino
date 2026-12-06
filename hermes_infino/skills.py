@@ -19,10 +19,12 @@ registered. A process that builds agents often (a gateway, which also serves
 the CLI's sessions on Hermes 0.23.6) starts a thread after its first load
 that re-reads the table every BACKGROUND_REFRESH_S and rewrites the copies;
 while it runs, every agent built registers the copies at once. A skill
-published loads in a session started that long after, and no session waits
-for the platform. The thread reads the profile's settings again each time,
-as the provider does, so it always reads through the provider's current
-backend, and it stops once the sign-in no longer names its team.
+published loads in a session started about BACKGROUND_REFRESH_S plus two
+reads after the publish (up to about 70 s when reads take the full
+BACKGROUND_TIMEOUT_S), and no session waits for the platform. The thread
+reads the profile's settings again each time, as the provider does, so it
+always reads through the provider's current backend, and it stops once the
+sign-in no longer names its team.
 
 A team skill is text a teammate's agent wrote, loaded into every profile: its
 description says who published it, so the model and the person see where it
