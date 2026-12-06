@@ -303,14 +303,23 @@ class LocalStore:
 
     # -- reads ---------------------------------------------------------------
 
-    def search_memory(self, query: str, k: int, projection: list[str]) -> list[dict]:
-        """The `k` best memories: keyword and vector search (the query
-        embedded here) fused by reciprocal rank in local mode, keyword alone
-        once the local copy carries no vectors or while the model is not
-        ready. `score` is the fused score (or the BM25 score), higher better."""
+    def search_memory(self, query: str, k: int, projection: list[str], where: str = "") -> list[dict]:
+        """The `k` best memories within `where` (a predicate on `memory`'s
+        columns): keyword and vector search (the query embedded here) fused by
+        reciprocal rank in local mode, keyword alone once the local copy
+        carries no vectors or while the model is not ready. The keyword
+        search is one statement whose WHERE scopes it before it ranks; the
+        vectors are in a table of their own, so their nearest rows are kept
+        only where `memory` holds them within `where`. `score` is the fused
+        score (or the BM25 score), higher better."""
         db = self._connect()
         cols = [c for c in projection if c != "score"]
-        keyword = self.keyword_search(tables.MEMORY, tables.MEMORY_TEXT_COLUMN, query, k * FUSION_DEPTH, cols, db)
+        select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID])) + ", score"
+        filtered = f" WHERE {where}" if where else ""
+        keyword = db.query_sql(
+            f"SELECT {select} FROM bm25_search('{tables.MEMORY}', '{tables.MEMORY_TEXT_COLUMN}', "
+            f"{tables.sql_string(query.replace(chr(34), ' '))}, {int(k * FUSION_DEPTH)}){filtered} "
+            "ORDER BY score DESC").to_pylist()
         model = embed.ready()
         if model is None or not self.has_vectors():
             return keyword[:k]
@@ -322,19 +331,21 @@ class LocalStore:
         except Exception as e:  # the keyword hits still answer
             logger.info("infino: vector recall failed, keyword only: %s", e)
             return keyword[:k]
+        rows = {r[tables.ROW_ID]: r for r in keyword}
+        missing = [r[tables.ROW_ID] for r in nearest if r[tables.ROW_ID] not in rows]
+        if missing:
+            ids = ", ".join(tables.sql_string(i) for i in missing)
+            within = f" AND ({where})" if where else ""
+            plain = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID]))
+            for r in self.query_sql(f"SELECT {plain} FROM {tables.MEMORY} WHERE {tables.ROW_ID} IN ({ids}){within}"):
+                rows[r[tables.ROW_ID]] = r
+        nearest = [r for r in nearest if r[tables.ROW_ID] in rows]
         fused: dict[str, float] = {}
         for ranked in (keyword, nearest):
             for rank, r in enumerate(ranked):
                 fused[r[tables.ROW_ID]] = fused.get(r[tables.ROW_ID], 0.0) + 1.0 / (RRF_K + rank + 1)
         best = sorted(fused, key=lambda i: -fused[i])[:k]
-        rows = {r[tables.ROW_ID]: r for r in keyword}
-        missing = [i for i in best if i not in rows]
-        if missing:
-            ids = ", ".join(tables.sql_string(i) for i in missing)
-            select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID]))
-            for r in self.query_sql(f"SELECT {select} FROM {tables.MEMORY} WHERE {tables.ROW_ID} IN ({ids})"):
-                rows[r[tables.ROW_ID]] = r
-        return [{**rows[i], "score": fused[i]} for i in best if i in rows]
+        return [{**rows[i], "score": fused[i]} for i in best]
 
     def keyword_search(self, table: str, column: str, query: str, k: int, projection: list[str], db=None) -> list[dict]:
         """The `k` best rows of `table` for `query` by BM25 over `column`,

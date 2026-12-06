@@ -74,6 +74,16 @@ RECALL_BUDGET_S = 6.0
 NO_VECTOR_STATUSES = (400, 403, 503)
 # Words in a 400 that say it is the vector leg, not the query, that failed.
 NO_VECTOR_WORDS = ("embedding", "vector")
+
+
+def vector_leg_refused(error: InfinoError) -> bool:
+    """Whether a plain search's refusal says the table cannot run the vector
+    leg: a 403 holds for the table; a 400 only when it names the vector leg
+    (any other 400 is about this query)."""
+    return error.status == 403 or (error.status == 400
+                                   and any(w in error.message.lower() for w in NO_VECTOR_WORDS))
+
+
 # Threads for cloud searches, shared by every recall of the process.
 CLOUD_SEARCH_THREADS = 8
 
@@ -92,9 +102,9 @@ HISTORY_PROJECTION = PROJECTION[:-1] + [tables.SUPERSEDED, tables.SUPERSEDED_BY,
 KINDS = (tables.MEMORY, tables.HISTORY)
 # Characters of a superseded memory's replacement shown beside it.
 REPLACED_BY_CHARS = 200
-# How many more rows each search fetches than a recall shows: rows of chats
-# this one may not see are dropped after the search.
-CHAT_FILTER_DEPTH = 3
+# What closes the service's embed placeholder `{{q:"..."}}`: a question
+# holding it is embedded without its double quotes.
+EMBED_CLOSE = '"}}'
 
 Mark = Optional[tuple[int, str]]
 
@@ -113,6 +123,40 @@ class Source:
 
 def _visible(row: dict, chat: chats.Chat) -> bool:
     return str(row.get(tables.CHAT) or "") in chat.visible
+
+
+def visible_sql(chat: chats.Chat, people: Optional[tuple[str, ...]] = None) -> str:
+    """The predicate for the rows `chat` may see, and with `people`, only
+    theirs: what a recall's search statement filters on in its WHERE, so the
+    search ranks only those rows and k of them come back, not k of the whole
+    database with other chats' rows left out after."""
+    chat_is = f"coalesce({tables.CHAT}, '') IN ({', '.join(tables.sql_string(c) for c in chat.visible)})"
+    if people is None:
+        return chat_is
+    return f"{chat_is} AND author IN ({', '.join(tables.sql_string(p) for p in people)})"
+
+
+def search_sql(table: str, query: str, k: int, projection: list[str], where: str = "",
+               vector_field: Optional[str] = None, vector: Optional[list[float]] = None) -> str:
+    """One statement that ranks `table`'s rows for `query` within `where`:
+    `hybrid_search` over the memory text and `vector_field` (the question
+    embedded by the service in its `{{q:"..."}}` placeholder, or `vector`,
+    embedded here), or with no `vector_field`, `bm25_search`. The terms hold
+    no double quote: a quoted part of them is a phrase, which a `content`
+    index without token positions refuses, and the whole search with it."""
+    terms = tables.sql_string(query.replace('"', " "))
+    text = tables.MEMORY_TEXT_COLUMN
+    if vector_field is None:
+        relation = f"bm25_search('{table}', '{text}', {terms}, {k})"
+    else:
+        if vector is not None:
+            embedded = "'" + ",".join(repr(float(x)) for x in vector) + "'"
+        else:
+            spoken = query.replace('"', " ") if EMBED_CLOSE in query else query
+            embedded = f'{{{{q:"{spoken}"}}}}'
+        relation = f"hybrid_search('{table}', '{text}', {terms}, '{vector_field}', {embedded}, {k})"
+    filtered = f" WHERE {where}" if where else ""
+    return f"SELECT {', '.join(projection)} FROM {relation}{filtered} ORDER BY score DESC LIMIT {k}"
 
 
 class RerankUnavailable(Exception):
@@ -178,9 +222,10 @@ class Recaller:
         return self._embedded_here[key]
 
     def search_cloud(self, database: str, query: str, k: int = RECALL_K, rerank: bool = False,
-                     table: str = tables.MEMORY) -> list[dict]:
+                     table: str = tables.MEMORY, where: str = "") -> list[dict]:
         """The rows of `table` (current memories, or their history) in
-        `database` for `query`, best first. With `rerank`, graded for the
+        `database` for `query` within `where` (visible_sql), best first, as
+        one statement whose WHERE scopes the search before it ranks. With `rerank`, graded for the
         question by the platform's triage pass and returned in its order;
         RerankUnavailable when the deployment cannot grade. Both tables are
         searched hybrid; on a deployment that refuses the vector leg (it
@@ -201,10 +246,10 @@ class Recaller:
                 vector = model([query])[0]
         if (database, table) not in self._keyword_only and (vector is not None or not here):
             try:
-                return self._cloud.hybrid_search(
-                    database, table, query, text_field=tables.MEMORY_TEXT_COLUMN,
-                    vector_field=tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN, k=k,
-                    projection=projection, rerank=question, vector=vector)
+                return self._cloud.query_sql(database, search_sql(
+                    table, query, k, projection, where,
+                    vector_field=tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN, vector=vector),
+                    rerank=question, k=k)
             except InfinoError as e:
                 if rerank and rerank_unavailable(e):
                     raise RerankUnavailable(str(e)) from e
@@ -218,25 +263,24 @@ class Recaller:
                             e.status)
                 # 403 holds for the table; a 400 only when it names the vector
                 # leg (any other 400 is about this query); 503 is transient.
-                if e.status == 403 or (e.status == 400 and any(w in e.message.lower() for w in NO_VECTOR_WORDS)):
+                if vector_leg_refused(e):
                     self._keyword_only.add((database, table))
         try:
-            return self._cloud.bm25_search(
-                database, table, query, field=tables.MEMORY_TEXT_COLUMN, k=k, projection=projection,
-                rerank=question)
+            return self._cloud.query_sql(database, search_sql(table, query, k, projection, where),
+                                         rerank=question, k=k)
         except InfinoError as e:
             if rerank and rerank_unavailable(e):
                 raise RerankUnavailable(str(e)) from e
             raise
 
-    def _cloud_rows(self, src: Source, query: str, rerank: bool = False, table: str = tables.MEMORY) -> list[dict]:
-        return self.search_cloud(src.database, query, RECALL_K * CHAT_FILTER_DEPTH, rerank, table)
+    def _cloud_rows(self, src: Source, query: str, rerank: bool = False, table: str = tables.MEMORY,
+                    where: str = "") -> list[dict]:
+        return self.search_cloud(src.database, query, RECALL_K, rerank, table, where)
 
-    def _local_rows(self, src: Source, query: str, table: str) -> list[dict]:
-        depth = RECALL_K * CHAT_FILTER_DEPTH
+    def _local_rows(self, src: Source, query: str, table: str, where: str = "") -> list[dict]:
         if table == tables.HISTORY:
-            return src.local.keyword_search(table, tables.MEMORY_TEXT_COLUMN, query, depth, HISTORY_PROJECTION)
-        return src.local.search_memory(query, depth, PROJECTION)
+            return src.local.query_sql(search_sql(table, query, RECALL_K, HISTORY_PROJECTION, where))
+        return src.local.search_memory(query, RECALL_K, PROJECTION, where)
 
     def _from(self, src: Source, query: str, chat: chats.Chat, cloud_rows: Optional[list[dict]],
               people: Optional[tuple[str, ...]], graded: bool = False, table: str = tables.MEMORY) -> list[dict]:
@@ -256,7 +300,8 @@ class Recaller:
                 cloud.sort(key=lambda r: -float(r.get("score") or 0.0))
             cloud = cloud[:RECALL_K]
         try:
-            local = [r for r in self._local_rows(src, query, table) if visible(r)][:RECALL_K]
+            local = [r for r in self._local_rows(src, query, table, self._where(src, chat, people))
+                     if visible(r)][:RECALL_K]
         except Exception as e:
             logger.info("infino: local %s %s recall failed: %s", src.scope, table, e)
             local = []
@@ -266,6 +311,12 @@ class Recaller:
             mark = marker() if marker else None
             local = [r for r in local if str(r.get(tables.ROW_ID)) not in seen and past(r, mark)]
         return (cloud + local)[:RECALL_K]
+
+    @staticmethod
+    def _where(src: Source, chat: chats.Chat, people: Optional[tuple[str, ...]]) -> str:
+        """What `src`'s rows must hold for `chat` to see them (visible_sql):
+        the chat's, and for personal memory, `people`'s."""
+        return visible_sql(chat, people if src.scope == PERSONAL else None)
 
     def _answer(self, src: Source, table: str, asked: dict, ranked: dict, deadline: float) -> tuple[Optional[list[dict]], bool]:
         """What `src`'s cloud answered for `table`: the graded rows when they
@@ -304,8 +355,9 @@ class Recaller:
         # plain one, already there by then, when it does not.
         kinds = {id(s): [t for t in KINDS if not (t == tables.HISTORY and s.history_refused and s.history_refused())]
                  for s in clouded}
-        asked = {(id(s), t): _pool.submit(self._cloud_rows, s, query, False, t) for s in clouded for t in kinds[id(s)]}
-        ranked = {(id(s), t): _pool.submit(self._cloud_rows, s, query, True, t)
+        asked = {(id(s), t): _pool.submit(self._cloud_rows, s, query, False, t, self._where(s, chat, people))
+                 for s in clouded for t in kinds[id(s)]}
+        ranked = {(id(s), t): _pool.submit(self._cloud_rows, s, query, True, t, self._where(s, chat, people))
                   for s in clouded for t in kinds[id(s)] if self._rank and s.database not in self._no_rerank}
         rows: list[tuple[str, dict]] = []
         for table in KINDS:
