@@ -93,9 +93,11 @@ SEARCH_TIMEOUT_S = 5.0
 # Every one a column of `conversations` as this version makes it (tables.py).
 FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "content", "tool_name", "tool_args", "tool_result",
                  "score"]
-# Statuses a hybrid search answers when the table cannot be searched by vector
-# (keyword-only conversations): from then on the engine searches by keyword.
+# Statuses that may mean `conversations` cannot be searched by vector: a 403
+# holds for the table, a 400 only when its message names the vector leg.
 NO_VECTOR_STATUSES = (400, 403)
+# Words in a 400 that say it is the vector leg, not the query, that failed.
+NO_VECTOR_WORDS = ("embedding", "vector")
 
 # How a user message Hermes adds when a correction interrupts the agent's
 # reply begins, in the request (its `content`) and in the history (its
@@ -497,7 +499,12 @@ class InfinoContextEngine(ContextEngine):
                         raise
                     if e.status not in NO_VECTOR_STATUSES:
                         raise
-                    self._keyword_only = True  # conversations without an embedding column
+                    # 403 holds for the table; a 400 only when it names the
+                    # vector leg (any other 400 is about this query), so the
+                    # next search tries hybrid again.
+                    if e.status == 403 or (e.status == 400 and any(
+                            w in e.message.lower() for w in NO_VECTOR_WORDS)):
+                        self._keyword_only = True  # conversations without an embedding column
             return _client(s, deadline).query_sql(
                 database, search_sql(query, sessions, vector=False), rerank=question, k=SEARCH_K)
         except InfinoError as e:

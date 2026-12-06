@@ -324,6 +324,37 @@ def test_a_statement_naming_a_column_the_table_lacks_is_refused(env, platform):
         InfinoContextEngine()._search("recordApplied", SESSION)
 
 
+def test_a_400_about_the_query_leaves_the_next_search_hybrid(env, platform):
+    """A statement the platform refuses (a column it names) is about this
+    query, not the table's vector leg: the next search starts hybrid again."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record")])
+    platform.rerank_supported = True
+    engine = InfinoContextEngine()
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = [
+        f for f in tables.CONVERSATIONS_SCHEMA if f["name"] != "tool_args"]
+    with pytest.raises(Exception, match="tool_args"):
+        engine._search("recordApplied", SESSION)
+    assert not engine._keyword_only
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = tables.CONVERSATIONS_SCHEMA
+    rows = engine._search("recordApplied", SESSION)
+    assert rows is not None and [r["seq"] for r in rows] == [4]
+    assert [b["vector_field"] for b in platform.hybrid_bodies] == [tables.EMBEDDING_COLUMN]
+
+
+def test_a_400_about_the_vector_leg_turns_hybrid_off(env, platform):
+    """The other 400: a table with no embedding column stays keyword-only."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record")])
+    platform.rerank_supported = True
+    engine = InfinoContextEngine()
+    rows = engine._search("recordApplied", SESSION)
+    assert rows is not None and [r["seq"] for r in rows] == [4]
+    assert engine._keyword_only
+    hybrid_attempts = len(platform.hybrid_bodies)
+    rows = engine._search("recordApplied", SESSION)
+    assert rows is not None and [r["seq"] for r in rows] == [4]
+    assert len(platform.hybrid_bodies) == hybrid_attempts
+
+
 @pytest.mark.parametrize("triage", [True, False])
 def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypatch, triage):
     """Each fallback request gets what is left of SEARCH_TIMEOUT_S, not all of it.
