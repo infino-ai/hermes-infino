@@ -9,7 +9,11 @@ only: the cloud needs nothing beyond Python itself.
 
 Every append is a commit on the platform, and a table takes one write at a
 time: a concurrent write gets 409 with `Retry-After`, and a database whose
-workers are still starting gets 503 with `Retry-After`. Both are retried here.
+workers are still starting gets 503 with `Retry-After`. The platform also limits
+how many requests an account makes a second, and answers past it with 429 and
+`Retry-After`; every client of one key shares that limit. All three are retried
+here, with exponential backoff and jitter, never sooner than `Retry-After`, up
+to `MAX_RETRY_WAIT_S`.
 Many rows at once go by a platform load job instead (`load`), as the Infino
 client's index sends a large write.
 """
@@ -18,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import time
 import urllib.error
 import urllib.parse
@@ -37,12 +42,14 @@ USER_AGENT = f"hermes-infino/{VERSION}"
 
 # Seconds to wait for one HTTP request.
 REQUEST_TIMEOUT_S = 20.0
-# Statuses that mean "try the identical request again after Retry-After".
-RETRYABLE_STATUSES = (409, 503)
+# Statuses that mean "try the identical request again later": a busy table
+# (409), a request past the account's rate limit (429), workers still starting
+# (503). None of them changed anything, so the same request is safe to send again.
+RETRYABLE_STATUSES = (409, 429, 503)
 # How many times a retryable request is reissued before giving up.
 MAX_RETRIES = 5
-# Wait used when a retryable response carries no Retry-After header.
-DEFAULT_RETRY_AFTER_S = 1.0
+# The first retry's longest wait; each later retry's doubles, up to MAX_RETRY_WAIT_S.
+BACKOFF_BASE_S = 1.0
 # Upper bound on any single wait, so a large Retry-After cannot stall a turn.
 MAX_RETRY_WAIT_S = 10.0
 # Seconds to wait for a load's rows file to upload.
@@ -384,7 +391,7 @@ class InfinoClient:
             except urllib.error.HTTPError as e:
                 message = e.read().decode("utf-8", "replace")
                 if e.code in RETRYABLE_STATUSES and attempt < self._retries:
-                    time.sleep(_retry_after(e.headers.get("Retry-After")))
+                    time.sleep(_retry_wait(attempt, e.headers.get("Retry-After")))
                     continue
                 raise InfinoError(e.code, message) from None
         raise AssertionError("unreachable")
@@ -537,7 +544,7 @@ class Console:
                 except (ValueError, AttributeError):
                     pass
                 if e.code == CONCURRENT_CHANGE and attempt < MAX_RETRIES:
-                    time.sleep(DEFAULT_RETRY_AFTER_S)
+                    time.sleep(_retry_wait(attempt, e.headers.get("Retry-After")))
                     continue
                 raise InfinoError(e.code, message) from None
         raise AssertionError("unreachable")
@@ -559,12 +566,26 @@ def _q(segment: str) -> str:
     return urllib.parse.quote(segment, safe="")
 
 
+def _retry_wait(attempt: int, header: Optional[str]) -> float:
+    """Seconds to wait before retry `attempt + 1`. The longest wait doubles with
+    each retry (exponential backoff), and the wait is drawn from its upper half
+    (jitter): clients refused together, such as jobs sharing one key's rate
+    limit, then come back at different times instead of all at once again. It is
+    never shorter than the server's `Retry-After`, and never longer than
+    MAX_RETRY_WAIT_S."""
+    ceiling = min(BACKOFF_BASE_S * 2 ** attempt, MAX_RETRY_WAIT_S)
+    wait = max(random.uniform(ceiling / 2, ceiling), _retry_after(header))
+    return min(wait, MAX_RETRY_WAIT_S)
+
+
 def _retry_after(header: Optional[str]) -> float:
+    """The server's `Retry-After` in seconds; 0 when it gives none or none that
+    is a number of seconds."""
     try:
-        wait = float(header) if header else DEFAULT_RETRY_AFTER_S
+        wait = float(header) if header else 0.0
     except ValueError:
-        wait = DEFAULT_RETRY_AFTER_S
-    return max(0.0, min(wait, MAX_RETRY_WAIT_S))
+        wait = 0.0
+    return max(0.0, wait)
 
 
 def _rerank(question: Optional[str], k: int) -> dict:
