@@ -46,6 +46,7 @@ class FakePlatform:
         self.schemas: dict[tuple[str, str], list[dict]] = {}
         self.requests: list[tuple[str, str]] = []
         self.busy_appends = 0          # next N appends answer 409
+        self.rate_limited = 0          # next N POSTs answer 429, the account's rate limit
         self.failed_appends = 0        # next N appends answer 500 (not retried)
         self.trials = 0                # free accounts handed out
         self.hybrid_refused = False    # hybrid search answers 400 (no embedder)
@@ -236,7 +237,12 @@ class FakePlatform:
                     if self._refused_key():
                         return
                     fake._bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
-                    status, out, headers = fake._route(parts, params, body)
+                    if fake.rate_limited > 0:
+                        # The gateway's limit: checked after the key, before the request does anything.
+                        fake.rate_limited -= 1
+                        status, out, headers = 429, {"error": "rate limit exceeded"}, {"Retry-After": "1"}
+                    else:
+                        status, out, headers = fake._route(parts, params, body)
                 self._send(status, out, headers)
 
         return Handler
