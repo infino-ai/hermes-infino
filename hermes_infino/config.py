@@ -93,13 +93,15 @@ tables, where everyone reads them.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterator, Optional
 
 from .client import DEFAULT_URL
 
@@ -165,6 +167,11 @@ FROM_SIGN_IN = "sign-in"
 # sign-in, the queue of cloud writes not yet made, and the push's progress.
 STATE_DIR = Path("infino")
 CREDENTIALS_FILE = "credentials.json"
+# Held by `login`, `logout` and `rotate` from their first read of the sign-in
+# to their last write or removal of it: each acts on keys the platform holds
+# beside the file, so one run beside another in the same profile would save
+# a key the other revoked, or remove the key the other just made.
+SIGN_IN_LOCK = "sign_in.lock"
 # Owner read/write only: the file holds an API key.
 CREDENTIALS_MODE = 0o600
 # Owner only: the state directory holds every conversation, and personal
@@ -274,6 +281,36 @@ def write_credentials(creds: dict, home_dir: Optional[Path] = None) -> Path:
         json.dump(creds, f, indent=2)
     os.replace(tmp, path)
     return path
+
+
+@contextmanager
+def sign_in_lock(home_dir: Optional[Path] = None,
+                 on_wait: Optional[Callable[[], None]] = None) -> Iterator[None]:
+    """The profile's sign-in lock (SIGN_IN_LOCK), across processes; calls
+    `on_wait` first when another holds it, then waits for it."""
+    path = state_dir(home_dir) / SIGN_IN_LOCK
+    make_private_dir(path.parent)
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if on_wait is not None:
+                on_wait()
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def remove_credentials(home_dir: Optional[Path] = None) -> bool:
+    """Remove the profile's sign-in; whether there was one."""
+    path = credentials_path(home_dir)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
