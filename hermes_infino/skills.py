@@ -43,6 +43,7 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -52,6 +53,11 @@ try:  # Hermes's rule for the folders its skill scanners skip (archive, hub, bac
     from agent.skill_utils import is_excluded_skill_path as _is_excluded_skill_path
 except ImportError:  # pragma: no cover - only outside a Hermes install
     _is_excluded_skill_path = None
+
+try:  # a thread that runs under its spawner's context: the profile's home override and secret scope
+    from agent.memory_provider import spawn_context_thread as _spawn_context_thread
+except ImportError:  # pragma: no cover - only outside a Hermes install
+    _spawn_context_thread = None
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +247,12 @@ def _start_refresher(home: Optional[Path], root: Path, key: str) -> None:
     with _refresh_lock:
         if _refreshing(key):
             return
-        thread = threading.Thread(target=_refresh_loop, args=(home, root, key), name="infino-team-skills",
-                                  daemon=True)
+        # Under the load's context, as Hermes asks of a plugin's background
+        # jobs: a profile a gateway serves under a home override reads its own
+        # home and secrets from this thread too, so `root` is the same here.
+        loop = partial(_refresh_loop, home, root, key)
+        thread = (_spawn_context_thread(loop, name="infino-team-skills") if _spawn_context_thread is not None
+                  else threading.Thread(target=loop, name="infino-team-skills", daemon=True))
         _refreshers[key] = thread
     thread.start()
 

@@ -341,8 +341,10 @@ def _local_model_state() -> str:
     from . import embed
 
     if embed.cached():
-        return ("downloaded; a running Hermes embeds the waiting rows and sends them, or `hermes infino sync` "
-                "does now")
+        # Downloaded, rows behind wait for the next sync, not for the model
+        # (`last sync` says why one stopped).
+        return ("downloaded: rows not in the cloud yet go with the next sync, or `hermes infino sync` sends them "
+                "now (`last sync` says why one stopped)")
     return (f"not downloaded yet ({embed.MODEL}, about 90 MB): `hermes infino sync` downloads it and sends the "
             "waiting rows; if it cannot, it says why")
 

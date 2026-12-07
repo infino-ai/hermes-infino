@@ -212,6 +212,7 @@ def test_rows_waiting_for_the_cloud_are_not_said_to_wait_for_the_model(home, pla
     assert f"memory         1 rows not in {TEAM_DB} yet" in out
     assert "they wait for the local model" not in out
     assert "local model    downloaded" in out
+    assert "next sync" in " ".join(out.split()) and "embeds the waiting rows" not in out  # not blamed on the model
 
 
 def test_status_before_the_first_sync_does_not_guess_the_cloud_search(home, platform, tmp_path, capsys):

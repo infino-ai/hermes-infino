@@ -7,6 +7,7 @@ import fcntl
 import json
 import time
 
+import hermes_constants
 import pytest
 
 from hermes_infino import config, skills, tables
@@ -260,6 +261,28 @@ def test_the_refresh_thread_never_retires_the_backend_of_a_newer_sign_in(home, p
     assert wait_until(lambda: requests_to(platform, "query_sql") >= before + 2), "the thread read twice since"
     assert current._successor is None, "the provider's backend was retired"
     assert skills.backend.for_settings(config.load(tmp_path)) is current
+
+
+def test_the_refresh_thread_reads_the_profile_a_gateway_serves_under_a_home_override(home, platform, tmp_path,
+                                                                                      monkeypatch):
+    # A gateway serves a profile by binding Hermes's home override for it; a
+    # thread that did not carry that context would resolve another home, find
+    # the sign-in names no team there, and stop.
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    served = tmp_path / "profile-b"
+    served.mkdir()
+    token = hermes_constants.set_hermes_home_override(str(served))
+    try:
+        settings = sign_in(served, platform)
+        publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+        assert skills.register_team_skills(Ctx(), settings) == ["deploy"]  # home from the override
+    finally:
+        hermes_constants.reset_hermes_home_override(token)
+    key = str(skills.cache_root(settings).resolve())
+    publish(platform, {"name": "drain-node", "content": "cordon, drain", "created_ms": 3})
+    assert wait_until(lambda: (skills.cache_root(settings) / "drain-node" / "SKILL.md").exists()), \
+        "the thread read the served profile's skills"
+    assert skills._refreshing(key)
 
 
 def test_the_refresh_thread_stops_once_the_sign_in_names_another_team(home, platform, tmp_path, monkeypatch):
