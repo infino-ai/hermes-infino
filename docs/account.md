@@ -60,6 +60,8 @@ hermes infino login --api-key-file ~/infino.key --personal-database dana-persona
 
 A key limited to the team database alone also works if you add `--no-personal-database`: your personal memory then stays on this machine.
 
+Without `--personal-database`, `login` makes a personal database for the key and notes its name on this machine. Signing in again with the same key, after a `logout`, uses that database again; a different key gets a new one, because it may be another person's.
+
 ### The key file
 
 The file `--api-key-file` reads holds the key alone, on one line: the `inf_...` string the console showed, with nothing around it (no quotes, no `INFINO_API_KEY=`, no JSON). Whitespace around it is ignored.

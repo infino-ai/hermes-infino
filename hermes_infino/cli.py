@@ -730,7 +730,14 @@ def _login(args) -> int:
         client.list_databases()  # the key works before anything is stored
         client.ensure_database(database)
         if personal == "":
-            personal, new_personal = _new_personal_name(database), True
+            # The personal database this key signed in with last time, when it
+            # still reaches it; else a new one. Another key may be another
+            # person's, so it never gets this one's (config.PERSONAL_NOTE_FILE).
+            noted = config.remembered_personal(url, database, key_id_of(api_key))
+            if noted and noted in client.list_databases():
+                personal = noted
+            else:
+                personal, new_personal = _new_personal_name(database), True
     else:
         if method == "new":
             if not console.password_offered():
@@ -799,6 +806,7 @@ def _finish_sign_in(creds: dict, api_key: str, url: str, personal: Optional[str]
     if made:
         creds["personal_database"] = made
         config.write_credentials(creds)
+        config.remember_personal(url, creds["team_database"], key_id_of(api_key), made)
         say(f"Your personal database is '{made}'.")
     elif creds.pop("personal_database", None):  # saved with the key, and could not be made
         config.write_credentials(creds)
@@ -945,6 +953,8 @@ def _rotate(args) -> int:
     # is kept until revoked below, so a revoke that fails is still left for `logout`.
     creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
     config.write_credentials(creds)
+    if creds.get("personal_database"):  # the new key keeps the old one's personal database
+        config.remember_personal(current.url, creds["team_database"], key_id_of(new_key), creds["personal_database"])
     say(f"Rotated {creds.get('key_name') or 'the key'}: the new key is in {config.credentials_path()}, with the "
         "same name and reach. A running Hermes's memory and recall use it within half a minute; its Infino "
         f"tools, which read the key once, when they start, use it once Hermes restarts ({RESTART_HERMES}).")
