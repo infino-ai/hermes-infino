@@ -294,8 +294,10 @@ def _status(args) -> int:
             behind = src.store.count_after(src.table, marks.get(src.mark), int(time.time() * 1000))
         except Exception:
             behind = "?"
+        # With the model downloaded, rows behind wait for the cloud (`last
+        # sync` says why), not for the model.
         waits = (ask_cloud and isinstance(behind, int) and behind > 0
-                 and _embedded_here(b, src.database, src.table, embedded_here))
+                 and _embedded_here(b, src.database, src.table, embedded_here) and not _model_cached())
         field(src.table, f"{behind} rows not in {src.database} yet"
               + (" (they wait for the local model: below)" if waits else ""), indent=3)
     if any(embedded_here.values()):
@@ -326,6 +328,12 @@ def _embedded_here(b, database: str, table: str, seen: dict[tuple[str, str], boo
     return seen[key]
 
 
+def _model_cached() -> bool:
+    from . import embed
+
+    return embed.cached()
+
+
 def _local_model_state() -> str:
     """What `status` says of the local model, where rows wait for it: a
     `status` process never loads it, so whether it is downloaded is what can
@@ -333,8 +341,10 @@ def _local_model_state() -> str:
     from . import embed
 
     if embed.cached():
-        return ("downloaded; a running Hermes embeds the waiting rows and sends them, or `hermes infino sync` "
-                "does now")
+        # Downloaded, rows behind wait for the next sync, not for the model
+        # (`last sync` says why one stopped).
+        return ("downloaded: rows not in the cloud yet go with the next sync, or `hermes infino sync` sends them "
+                "now, and says why when they cannot go")
     return (f"not downloaded yet ({embed.MODEL}, about 90 MB): `hermes infino sync` downloads it and sends the "
             "waiting rows; if it cannot, it says why")
 
