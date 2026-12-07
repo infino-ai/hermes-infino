@@ -543,7 +543,7 @@ class Console:
                 except (ValueError, AttributeError):
                     pass
                 if e.code == CONCURRENT_CHANGE and attempt < MAX_RETRIES:
-                    time.sleep(DEFAULT_RETRY_AFTER_S)
+                    time.sleep(_retry_wait(attempt, e.headers.get("Retry-After")))
                     continue
                 raise InfinoError(e.code, message) from None
         raise AssertionError("unreachable")

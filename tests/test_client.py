@@ -8,7 +8,7 @@ import pytest
 
 from hermes_infino import client as client_mod, tables
 from hermes_infino.client import (BACKOFF_BASE_S, MAX_RETRIES, MAX_RETRY_WAIT_S, USER_AGENT, InfinoClient,
-                                  InfinoError, exact_databases, key_id_of, request_trial)
+                                  Console, InfinoError, exact_databases, key_id_of, request_trial)
 
 from .helpers import TEAM_DB, requests_to
 
@@ -247,3 +247,15 @@ def test_a_database_pattern_names_exactly_the_databases_given():
     assert pattern == "team\\.a|team\\.a-personal-1f"
     for name, matches in (("team.a", True), ("team.a-personal-1f", True), ("teamxa", False), ("team.a2", False)):
         assert (re.fullmatch(f"(?:{pattern})", name) is not None) is matches
+
+
+def test_a_console_call_that_meets_a_concurrent_change_is_retried_with_backoff(platform, no_sleep, monkeypatch):
+    # The account routes answer 412 when a change raced this one; the call is
+    # made again, with the same backoff as every other retry.
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: b)
+    platform.add_account("dana@example.com", "pw")
+    console = Console(platform.url)
+    console.sign_in("dana@example.com", "pw")
+    platform.console_conflicts = 2
+    assert console.whoami()["email"] == "dana@example.com"
+    assert no_sleep == [BACKOFF_BASE_S, 2 * BACKOFF_BASE_S]
