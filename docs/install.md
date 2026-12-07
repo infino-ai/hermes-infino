@@ -50,10 +50,11 @@ hermes config set INFINO_AUTHOR Dana
 ## What `install.sh` checks and does
 
 1. Checks the system (macOS, Linux or WSL), `git` and `curl`, free disk under `$HERMES_HOME` (about 1 GB), and that npm, GitHub and PyPI answer.
-2. Finds Hermes (`hermes` on `PATH`, or in `~/.local/bin`), or offers to install it with its installer, and checks it is 0.22.6 or newer. A release newer than the newest the plugin is tested on gets a warning.
+2. Finds Hermes (`hermes` on `PATH`, or in `~/.local/bin`), or offers to install it with its installer (without its setup, which step 6 runs), and checks it is 0.22.6 or newer. A release newer than the newest the plugin is tested on gets a warning.
 3. Finds Node.js 22.19 or newer (Hermes's own first, then `node` on `PATH`), or asks Hermes to install its Node.
 4. Steps 1 to 4 above. Step 4 asks for your full name, defaulting to the one set before, else `$USER`.
 5. Runs `hermes infino status` to check the plugin loads, and offers to sign in (`hermes infino login`).
+6. If it installed Hermes, runs `hermes setup` to choose a model, last, so Hermes's questions do not stop the install halfway. With `--yes` or without a terminal, it says to run `hermes setup` instead.
 
 Running it again changes nothing that is already right: the tools are installed again at the same versions, the plugin is reinstalled from main (`--force`), the settings are set to the same values, and the name you gave before is the default.
 

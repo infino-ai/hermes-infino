@@ -53,6 +53,8 @@ REF=""
 REF_LABEL=""
 UNINSTALL=false
 PURGE=false
+# Set when this run installed Hermes: its setup (choosing a model) then runs last.
+HERMES_FRESH=false
 
 # -- output ---------------------------------------------------------------------
 
@@ -225,10 +227,12 @@ ensure_hermes() {
     if ! find_hermes; then
         say "Hermes Agent is not installed (no \`hermes\` on PATH or in ~/.local/bin)."
         if yes_to "Install it now with its installer ($HERMES_INSTALLER)? [Y/n] " y; then
-            local args=()
-            can_ask || args=(--non-interactive)
-            curl -fsSL "$HERMES_INSTALLER" | bash -s -- ${args[@]+"${args[@]}"} \
+            # --skip-setup: on a terminal, the Hermes installer would otherwise run
+            # `hermes setup` and its other questions here, in the middle of this
+            # install; setup runs at the end instead (setup_hermes).
+            curl -fsSL "$HERMES_INSTALLER" | bash -s -- --skip-setup \
                 || die "the Hermes installer failed; see its output above."
+            HERMES_FRESH=true
             export PATH="$HOME/.local/bin:$PATH"
             find_hermes || die "Hermes installed, but \`hermes\` is not on PATH. Open a new terminal and run this again."
         else
@@ -412,6 +416,18 @@ check_install() {
 
 signed_in() { [ -f "$HERMES_HOME/infino/credentials.json" ]; }
 
+# Hermes's own setup (which model to use), for a Hermes this run installed:
+# last, once the plugin is in, so nothing it starts stops this install halfway.
+setup_hermes() {
+    [ "$HERMES_FRESH" = true ] || return 0
+    if can_ask; then
+        step "Setting up Hermes"
+        run_hermes setup </dev/tty || warn "Hermes setup did not finish; run \`hermes setup\` to choose a model."
+    else
+        say "Hermes was installed without its setup; run \`hermes setup\` to choose a model."
+    fi
+}
+
 offer_login() {
     if signed_in; then ok "already signed in to Infino"; return 0; fi
     case "$LOGIN" in
@@ -440,6 +456,7 @@ install() {
     set_name
     check_install
     offer_login
+    setup_hermes
     echo
     say "${BOLD}Done.${RESET} Start Hermes with \`hermes\`. The first start downloads the embedding model in the background (about 90 MB, once)."
     signed_in || say "Everything stays on this machine until you sign in: \`hermes infino login\`."
