@@ -737,10 +737,17 @@ def _login(args) -> int:
     new_personal = False
     if method == "key":
         client = InfinoClient(api_key, url)
-        client.list_databases()  # the key works before anything is stored
+        reachable = client.list_databases()  # the key works before anything is stored
         client.ensure_database(database)
         if personal == "":
-            personal, new_personal = _new_personal_name(database), True
+            # The personal database this key signed in with last time, when it
+            # still reaches it; else a new one. Another key may be another
+            # person's, so it never gets this one's (config.PERSONAL_NOTE_FILE).
+            noted = config.remembered_personal(url, database, key_id_of(api_key))
+            if noted and noted in reachable:
+                personal = noted
+            else:
+                personal, new_personal = _new_personal_name(database), True
     else:
         if method == "new":
             if not console.password_offered():
@@ -775,7 +782,7 @@ def _login(args) -> int:
     say(f"Signed in; the key is in {path} (owner-only).")
     if method != "key":
         InfinoClient(api_key, url).ensure_database(database)
-    return _finish_sign_in(creds, api_key, url, personal, new_personal)
+    return _finish_sign_in(creds, api_key, url, personal, new_personal, note=method == "key")
 
 
 def _free_account(url: str, database: str, personal: Optional[str]) -> int:
@@ -804,11 +811,17 @@ def _free_account(url: str, database: str, personal: Optional[str]) -> int:
     return _finish_sign_in(creds, api_key, url, personal, False)
 
 
-def _finish_sign_in(creds: dict, api_key: str, url: str, personal: Optional[str], new_personal: bool) -> int:
+def _finish_sign_in(creds: dict, api_key: str, url: str, personal: Optional[str], new_personal: bool,
+                    note: bool = False) -> int:
+    """`note`: a sign-in with a key file, whose personal database is noted for
+    the key's next sign-in (config.PERSONAL_NOTE_FILE). A password sign-in
+    names its database from the account, so it neither reads nor writes one."""
     made = _personal_database(InfinoClient(api_key, url), personal, creds["team_database"], new_personal)
     if made:
         creds["personal_database"] = made
         config.write_credentials(creds)
+        if note:
+            config.remember_personal(url, creds["team_database"], key_id_of(api_key), made)
         say(f"Your personal database is '{made}'.")
     elif creds.pop("personal_database", None):  # saved with the key, and could not be made
         config.write_credentials(creds)
@@ -955,6 +968,10 @@ def _rotate(args) -> int:
     # is kept until revoked below, so a revoke that fails is still left for `logout`.
     creds[REPLACED_KEYS] = [*creds.get(REPLACED_KEYS, []), key_id]
     config.write_credentials(creds)
+    # The new key keeps the old one's personal database, where the old one had a note to keep.
+    noted = config.remembered_personal(current.url, creds["team_database"], key_id)
+    if noted:
+        config.remember_personal(current.url, creds["team_database"], key_id_of(new_key), noted)
     say(f"Rotated {creds.get('key_name') or 'the key'}: the new key is in {config.credentials_path()}, with the "
         "same name and reach. A running Hermes's memory and recall use it within half a minute; its Infino "
         f"tools, which read the key once, when they start, use it once Hermes restarts ({RESTART_HERMES}).")

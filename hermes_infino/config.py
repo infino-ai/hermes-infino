@@ -167,6 +167,12 @@ FROM_SIGN_IN = "sign-in"
 # sign-in, the queue of cloud writes not yet made, and the push's progress.
 STATE_DIR = Path("infino")
 CREDENTIALS_FILE = "credentials.json"
+# Beside it, and kept when a sign-out removes it: the personal database each
+# key last signed in with, by platform, team database and the key's id (the
+# public part of `inf_<id>_<secret>`). Signing in again with the same key
+# keeps its personal database; another key, which may be another person's,
+# gets a new one. Holds names and key ids only, never a key.
+PERSONAL_NOTE_FILE = "personal_databases.json"
 # Held by `login`, `logout` and `rotate` from their first read of the sign-in
 # to their last write or removal of it: each acts on keys the platform holds
 # beside the file, so one run beside another in the same profile would save
@@ -301,6 +307,43 @@ def sign_in_lock(home_dir: Optional[Path] = None,
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def remembered_personal(url: str, team: str, key_id: str, home_dir: Optional[Path] = None) -> str:
+    """The personal database the key `key_id` last signed in to `team` on
+    `url` with (PERSONAL_NOTE_FILE); "" when there was none, or the key has no
+    id to know it by."""
+    if not key_id:
+        return ""
+    try:
+        notes = json.loads((state_dir(home_dir) / PERSONAL_NOTE_FILE).read_text())
+    except (OSError, ValueError):
+        return ""
+    name = notes.get(_note_key(url, team, key_id)) if isinstance(notes, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def remember_personal(url: str, team: str, key_id: str, personal: str, home_dir: Optional[Path] = None) -> None:
+    """Note `personal` as the personal database of the key `key_id` signed in
+    to `team` on `url`; nothing for a key with no id."""
+    if not key_id:
+        return
+    path = state_dir(home_dir) / PERSONAL_NOTE_FILE
+    try:
+        notes = json.loads(path.read_text())
+    except (OSError, ValueError):
+        notes = {}
+    if not isinstance(notes, dict):
+        notes = {}
+    notes[_note_key(url, team, key_id)] = personal
+    make_private_dir(path.parent)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(notes, indent=2))
+    os.replace(tmp, path)
+
+
+def _note_key(url: str, team: str, key_id: str) -> str:
+    return f"{url.rstrip('/')}/{team}#{key_id}"
 
 
 def remove_credentials(home_dir: Optional[Path] = None) -> bool:
