@@ -522,6 +522,54 @@ def login_with_key(platform, key_file, *extra: str) -> int:
                *extra)
 
 
+# A key of the platform's shape, whose id (its middle part) the note is kept by.
+SHAPED_KEY = "inf_0123456789abcdef_secret1"
+OTHER_SHAPED_KEY = "inf_fedcba9876543210_secret2"
+
+
+@pytest.fixture
+def shaped_key_file(tmp_path):
+    path = tmp_path / "shaped.key"
+    path.write_text(SHAPED_KEY + "\n")
+    return path
+
+
+def test_signing_in_again_with_the_same_key_keeps_its_personal_database(home, platform, tmp_path, no_terminal,
+                                                                        shaped_key_file):
+    # Before the note, each sign-in made a new personal database and left the
+    # last one behind in the cloud.
+    key_file = shaped_key_file
+    assert login_with_key(platform, key_file) == 0
+    first = personal_database_of(tmp_path)
+    assert run("logout", "--keep-key") == 0
+    assert login_with_key(platform, key_file) == 0
+    assert personal_database_of(tmp_path) == first
+    assert sorted(platform.databases) == sorted([TEAM_DB, first])
+
+
+def test_a_noted_personal_database_the_key_cannot_see_is_not_used(home, platform, tmp_path, no_terminal,
+                                                                   shaped_key_file):
+    key_file = shaped_key_file
+    assert login_with_key(platform, key_file) == 0
+    first = personal_database_of(tmp_path)
+    assert run("logout", "--keep-key") == 0
+    del platform.databases[first]  # dropped, or out of this key's reach
+    assert login_with_key(platform, key_file) == 0
+    second = personal_database_of(tmp_path)
+    assert second and second != first
+
+
+def test_another_team_gets_its_own_personal_database(home, platform, tmp_path, no_terminal, shaped_key_file):
+    key_file = shaped_key_file
+    assert login_with_key(platform, key_file) == 0
+    first = personal_database_of(tmp_path)
+    assert run("logout", "--keep-key") == 0
+    assert run("login", "--url", platform.url, "--api-key-file", str(key_file), "--team-database", "other-team",
+               "--yes") == 0
+    second = personal_database_of(tmp_path)
+    assert second.startswith("other-team" + cli.PERSONAL_PART) and second != first
+
+
 def test_a_key_someone_gave_gets_a_personal_database_too(home, platform, tmp_path, no_terminal, key_file, capsys):
     assert login_with_key(platform, key_file) == 0
     personal = personal_database_of(tmp_path)
@@ -530,10 +578,50 @@ def test_a_key_someone_gave_gets_a_personal_database_too(home, platform, tmp_pat
     assert f"Your personal database is '{personal}'" in capsys.readouterr().out
 
 
-def test_each_sign_in_with_a_key_gets_a_new_personal_database(home, platform, tmp_path, no_terminal, key_file):
+def test_a_rotated_key_keeps_the_personal_database_of_the_key_it_replaced(home, platform, tmp_path, terminal):
+    creds = signed_in_with_account(platform, terminal)
+    old_id = cli.key_id_of(creds["api_key"])
+    config.remember_personal(platform.url, TEAM_DB, old_id, creds["personal_database"], tmp_path)  # a key-file note
+    assert run("rotate") == 0
+    new = config.read_credentials(tmp_path)
+    assert config.remembered_personal(platform.url, TEAM_DB, cli.key_id_of(new["api_key"]),
+                                      tmp_path) == creds["personal_database"]
+
+
+def test_a_password_sign_in_notes_nothing(home, platform, tmp_path, terminal):
+    # It names its personal database from the account and never reads a note,
+    # so a note would be an entry no sign-in reads.
+    creds = signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0
+    assert not (config.state_dir(tmp_path) / config.PERSONAL_NOTE_FILE).exists()
+    assert creds["personal_database"]
+
+
+def test_a_key_signed_in_with_a_named_personal_database_goes_back_to_it(home, platform, tmp_path, no_terminal,
+                                                                        shaped_key_file):
+    assert login_with_key(platform, shaped_key_file, "--personal-database", "shared-notes") == 0
+    assert run("logout", "--keep-key") == 0
+    assert login_with_key(platform, shaped_key_file) == 0
+    assert personal_database_of(tmp_path) == "shared-notes"
+
+
+
+def test_a_sign_in_with_another_key_gets_a_new_personal_database(home, platform, tmp_path, no_terminal,
+                                                                  shaped_key_file):
+    assert login_with_key(platform, shaped_key_file) == 0
+    first = personal_database_of(tmp_path)
+    (config.state_dir(tmp_path) / config.CREDENTIALS_FILE).unlink()  # signed out; someone else signs in
+    shaped_key_file.write_text(OTHER_SHAPED_KEY + "\n")
+    assert login_with_key(platform, shaped_key_file) == 0
+    assert personal_database_of(tmp_path) not in ("", first)
+
+
+def test_a_key_of_another_shape_gets_a_new_personal_database_each_time(home, platform, tmp_path, no_terminal,
+                                                                       key_file):
+    # No id to know it by, so nothing is noted for it.
     assert login_with_key(platform, key_file) == 0
     first = personal_database_of(tmp_path)
-    (config.state_dir(tmp_path) / config.CREDENTIALS_FILE).unlink()  # signed out; someone signs in again
+    (config.state_dir(tmp_path) / config.CREDENTIALS_FILE).unlink()
     assert login_with_key(platform, key_file) == 0
     assert personal_database_of(tmp_path) not in ("", first)
 
