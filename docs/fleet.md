@@ -24,7 +24,7 @@ mcp_servers:
     args: [infino, mcp]
     env:
       INFINO_TOOLS: /home/agent/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js
-      INFINO_CLIENT: /home/agent/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js
+      INFINO_CLIENT: /home/agent/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/cli.js
       INFINO_FLEET_TEAM_DATABASE: support-team
     connect_timeout: 120
 ```
