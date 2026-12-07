@@ -12,7 +12,8 @@ time: a concurrent write gets 409 with `Retry-After`, and a database whose
 workers are still starting gets 503 with `Retry-After`. The platform also limits
 how many requests an account makes a second, and answers past it with 429 and
 `Retry-After`; every client of one key shares that limit. All three are retried
-here, with exponential backoff and jitter, never sooner than `Retry-After`.
+here, with exponential backoff and jitter, never sooner than `Retry-After`, up
+to `MAX_RETRY_WAIT_S`.
 Many rows at once go by a platform load job instead (`load`), as the Infino
 client's index sends a large write.
 """
