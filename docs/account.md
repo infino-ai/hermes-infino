@@ -60,7 +60,7 @@ hermes infino login --api-key-file ~/infino.key --personal-database dana-persona
 
 A key limited to the team database alone also works if you add `--no-personal-database`: your personal memory then stays on this machine.
 
-Without `--personal-database`, `login` makes a personal database for the key and notes its name on this machine. Signing in again with the same key, after a `logout`, uses that database again; a different key gets a new one, because it may be another person's.
+Signing in with a key file notes, on this machine, the personal database the key signed in with: the one `--personal-database` named, or else the one `login` made for it. Signing in again with the same key and no `--personal-database`, after a `logout`, uses that database again; a different key gets a new one, because it may be another person's. Password sign-in doesn't need this: it names your personal database from your account.
 
 ### The key file
 

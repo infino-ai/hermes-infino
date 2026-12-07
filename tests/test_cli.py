@@ -580,10 +580,30 @@ def test_a_key_someone_gave_gets_a_personal_database_too(home, platform, tmp_pat
 
 def test_a_rotated_key_keeps_the_personal_database_of_the_key_it_replaced(home, platform, tmp_path, terminal):
     creds = signed_in_with_account(platform, terminal)
+    old_id = cli.key_id_of(creds["api_key"])
+    config.remember_personal(platform.url, TEAM_DB, old_id, creds["personal_database"], tmp_path)  # a key-file note
     assert run("rotate") == 0
     new = config.read_credentials(tmp_path)
     assert config.remembered_personal(platform.url, TEAM_DB, cli.key_id_of(new["api_key"]),
                                       tmp_path) == creds["personal_database"]
+
+
+def test_a_password_sign_in_notes_nothing(home, platform, tmp_path, terminal):
+    # It names its personal database from the account and never reads a note,
+    # so a note would be an entry no sign-in reads.
+    creds = signed_in_with_account(platform, terminal)
+    assert run("rotate") == 0
+    assert not (config.state_dir(tmp_path) / config.PERSONAL_NOTE_FILE).exists()
+    assert creds["personal_database"]
+
+
+def test_a_key_signed_in_with_a_named_personal_database_goes_back_to_it(home, platform, tmp_path, no_terminal,
+                                                                        shaped_key_file):
+    assert login_with_key(platform, shaped_key_file, "--personal-database", "shared-notes") == 0
+    assert run("logout", "--keep-key") == 0
+    assert login_with_key(platform, shaped_key_file) == 0
+    assert personal_database_of(tmp_path) == "shared-notes"
+
 
 
 def test_a_sign_in_with_another_key_gets_a_new_personal_database(home, platform, tmp_path, no_terminal,
