@@ -185,15 +185,17 @@ NO_PERSONAL_HERE = ("nothing was saved: this profile is shared, so it keeps no p
                     "only if it is not private.")
 # What a session several parties share (_multi_party) is told instead.
 NO_PERSONAL_IN_GROUP = ("nothing was saved: several parties share this conversation, so no personal memory is "
-                        "kept here (only in its owner's own sessions). Save it as team memory only if it is "
-                        "not private.")
+                        "kept here (only in its owner's own sessions). Save it with infino_remember only if it "
+                        "is not private: a save here is kept for this chat, and teammates' agents can read it "
+                        "with the Infino tools.")
 # What a turn that may not write the owner's personal memory is told when it asks to publish a skill.
 NO_PUBLISH_HERE = ("not published: only this profile's owner publishes its skills to the team, from the owner's "
                    "own sessions")
 
 SYSTEM_PROMPT = (
     "Team memory is kept in Infino. Relevant memories are added to your context before each turn. "
-    "Use infino_remember to save what is worth keeping. Memory is the team's unless it is about one person: "
+    "Use infino_remember to save what is worth keeping. Memory is the team's unless it is about one person "
+    "(in a group chat, what you save is kept for that chat): "
     "work knowledge (decisions, conventions, fixes, owners, how things are set up) is team memory, saved "
     "without asking; a person's preferences, credentials, schedule or private matters are personal "
     "(scope 'personal'). Your built-in memory (the memory tool) is kept in Infino by itself: an entry you "

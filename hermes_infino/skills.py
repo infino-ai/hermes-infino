@@ -47,7 +47,8 @@ from functools import partial
 from pathlib import Path
 from typing import Iterator, Optional
 
-from . import backend, config, tables
+from . import config, tables
+from .client import InfinoClient
 
 try:  # Hermes's rule for the folders its skill scanners skip (archive, hub, backups)
     from agent.skill_utils import is_excluded_skill_path as _is_excluded_skill_path
@@ -83,6 +84,10 @@ SKILL_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 LOAD_TIMEOUT_S = 2.0
 # The most skill rows read at load.
 MAX_SKILL_ROWS = 2_000
+# What a read of the skills takes, and the small part the refresh thread asks
+# first: it reads the whole rows only when that part changed.
+SKILL_COLUMNS = "name, description, content, author, created_ms"
+SKILL_STAMP_COLUMNS = "name, created_ms"
 # Seconds a load's copies stand for the next one in the same process: a
 # gateway loads the plugin for every agent it builds, and the team's skills
 # do not change that fast.
@@ -107,6 +112,9 @@ _loaded_at: dict[str, float] = {}
 # The refresh thread of each profile home's copies, in this process.
 _refreshers: dict[str, threading.Thread] = {}
 _refresh_lock = threading.Lock()
+# What each refresh thread last wrote the copies from (SKILL_STAMP_COLUMNS of
+# every row), by the folder of copies.
+_stamps: dict[Path, list] = {}
 
 
 def latest(rows: list[dict]) -> dict[str, dict]:
@@ -165,12 +173,16 @@ def register_team_skills(ctx, settings: Optional[config.Settings] = None, home: 
         return registered or _register_cached(ctx, root)
 
 
-def _read_rows(settings: config.Settings, timeout_s: float) -> list[dict]:
-    """The team's skill rows, newest first; raises when the platform does not
-    answer within `timeout_s`, or has no skills table yet."""
-    return backend.for_settings(settings).query(
-        f"SELECT name, description, content, author, created_ms FROM {tables.SKILLS} "
-        f"ORDER BY created_ms DESC LIMIT {MAX_SKILL_ROWS}", timeout_s=timeout_s)
+def _read_rows(settings: config.Settings, timeout_s: float, columns: str = SKILL_COLUMNS) -> list[dict]:
+    """The team's skill rows (`columns` of each), newest first; raises when the
+    platform does not answer within `timeout_s`, or has no skills table yet.
+    Asked through a client of its own, never the profile's shared backend: the
+    refresh thread may hold settings the provider has moved on from (a key
+    changed in a scoped .env), and building a backend for them would retire
+    the provider's (backend.for_settings)."""
+    client = InfinoClient(settings.api_key, settings.url, timeout=timeout_s, retries=0)
+    return client.query_sql(settings.team_database,
+                            f"SELECT {columns} FROM {tables.SKILLS} ORDER BY created_ms DESC LIMIT {MAX_SKILL_ROWS}")
 
 
 def _write_copies(ctx, root: Path, newest: dict[str, dict], asked_ns: int, registered: list[str]) -> None:
@@ -210,11 +222,15 @@ def _write_copies(ctx, root: Path, newest: dict[str, dict], asked_ns: int, regis
 
 def _newest_asked(root: Path) -> int:
     """When the read that last wrote the copies under `root` asked the
-    platform (ASKED_SUFFIX); 0 when none says (no read has written them)."""
+    platform (ASKED_SUFFIX); 0 when none says (no read has written them), or
+    when it says a time still ahead of this clock: no read on it asked then
+    (the clock was stepped back since), and a marker trusted that way would
+    stop every write until the clock caught up."""
     try:
-        return int(root.with_suffix(ASKED_SUFFIX).read_text().strip() or 0)
+        asked = int(root.with_suffix(ASKED_SUFFIX).read_text().strip() or 0)
     except (OSError, ValueError):
         return 0
+    return asked if asked <= time.time_ns() else 0
 
 
 def _same_copy(path: Path, content: str, about: dict) -> bool:
@@ -290,7 +306,15 @@ def _refresh(home: Optional[Path], root: Path) -> bool:
         return False
     asked_ns = time.time_ns()
     try:
+        # Names and times first, a few bytes a skill: the whole rows, up to
+        # MAX_SKILL_ROWS skills' text, only when a skill was published or
+        # removed since this thread last wrote the copies.
+        stamp = sorted((str(r.get("name")), int(r.get("created_ms") or 0))
+                       for r in _read_rows(settings, BACKGROUND_TIMEOUT_S, SKILL_STAMP_COLUMNS))
+        if stamp == _stamps.get(root):
+            return True
         _write_copies(None, root, latest(_read_rows(settings, BACKGROUND_TIMEOUT_S)), asked_ns, [])
+        _stamps[root] = stamp
     except Exception as e:  # the copies there stand; the next read tries again
         logger.info("infino: team skills could not be read again in the background: %s", e)
     return True

@@ -10,7 +10,7 @@ import time
 import hermes_constants
 import pytest
 
-from hermes_infino import config, skills, tables
+from hermes_infino import backend, config, skills, tables
 from hermes_infino.client import InfinoClient
 
 from .helpers import SKILL_MD, TEAM_DB, local_rows, make_manager, requests_to, sign_in
@@ -256,11 +256,11 @@ def test_the_refresh_thread_never_retires_the_backend_of_a_newer_sign_in(home, p
     publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
     skills.register_team_skills(Ctx(), settings, home=tmp_path)
     sign_in(tmp_path, platform, api_key="k2")  # signed in again: a new key, the same team
-    current = skills.backend.for_settings(config.load(tmp_path))  # as the provider binds it
+    current = backend.for_settings(config.load(tmp_path))  # as the provider binds it
     before = requests_to(platform, "query_sql")
     assert wait_until(lambda: requests_to(platform, "query_sql") >= before + 2), "the thread read twice since"
     assert current._successor is None, "the provider's backend was retired"
-    assert skills.backend.for_settings(config.load(tmp_path)) is current
+    assert backend.for_settings(config.load(tmp_path)) is current
 
 
 def test_the_refresh_thread_reads_the_profile_a_gateway_serves_under_a_home_override(home, platform, tmp_path,
@@ -283,6 +283,49 @@ def test_the_refresh_thread_reads_the_profile_a_gateway_serves_under_a_home_over
     assert wait_until(lambda: (skills.cache_root(settings) / "drain-node" / "SKILL.md").exists()), \
         "the thread read the served profile's skills"
     assert skills._refreshing(key)
+
+
+def test_the_refresh_thread_never_builds_or_retires_a_backend(home, platform, tmp_path, monkeypatch):
+    # The thread's context freezes the secret scope it started under: a key
+    # changed in a gateway-served profile's .env is invisible to it. Reading
+    # through its own client, it never touches the provider's backends.
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    built = []
+    real = backend.for_settings
+    monkeypatch.setattr(backend, "for_settings", lambda s: built.append(s) or real(s))
+    before = requests_to(platform, "query_sql")
+    assert wait_until(lambda: requests_to(platform, "query_sql") >= before + 3), "the thread read three times"
+    assert built == []
+
+
+def test_the_refresh_thread_reads_whole_rows_only_when_a_skill_changed(home, platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BACKGROUND_REFRESH_S", 0.05)
+    settings = sign_in(tmp_path, platform)
+    publish(platform, {"name": "deploy", "content": "v2", "created_ms": 2})
+    sqls = []
+    real = InfinoClient.query_sql
+    monkeypatch.setattr(InfinoClient, "query_sql", lambda self, db, sql: sqls.append(sql) or real(self, db, sql))
+    skills.register_team_skills(Ctx(), settings, home=tmp_path)
+    whole = lambda: sum("content" in q for q in sqls)  # noqa: E731
+    assert wait_until(lambda: sum("content" not in q for q in sqls) >= 4), "the thread kept checking"
+    assert whole() == 2  # the load's read, and the thread's first, which had nothing to compare with
+    publish(platform, {"name": "drain-node", "content": "cordon, drain", "created_ms": 3})
+    assert wait_for_copy(settings, tmp_path, "drain-node")
+    assert whole() == 3
+
+
+def test_a_marker_ahead_of_the_clock_never_stops_the_writes(home, platform, tmp_path):
+    # Written while the clock ran ahead, then stepped back: no read on this
+    # clock asked that late, so the marker is not trusted.
+    settings = sign_in(tmp_path, platform)
+    root = skills.cache_root(settings, tmp_path)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.with_suffix(skills.ASKED_SUFFIX).write_text(str(time.time_ns() + 3600 * 10**9))
+    skills._write_copies(None, root, {"deploy": {"name": "deploy", "content": "v2"}}, time.time_ns(), [])
+    assert (root / "deploy" / "SKILL.md").read_text() == "v2"
 
 
 def test_the_refresh_thread_stops_once_the_sign_in_names_another_team(home, platform, tmp_path, monkeypatch):
@@ -353,11 +396,17 @@ def test_the_load_waits_briefly(home, platform, tmp_path, monkeypatch):
     waits = []
     settings = sign_in(tmp_path, platform)
 
-    def query(sql, timeout_s=None):
-        waits.append(timeout_s)
+    real_init = InfinoClient.__init__
+
+    def init(self, *args, timeout=None, **kwargs):
+        waits.append(timeout)
+        real_init(self, *args, timeout=timeout, **kwargs)
+
+    def query(self, database, sql):
         raise TimeoutError("slow platform")
 
-    monkeypatch.setattr(skills.backend.Backend, "query", lambda self, sql, timeout_s=None: query(sql, timeout_s))
+    monkeypatch.setattr(InfinoClient, "__init__", init)
+    monkeypatch.setattr(InfinoClient, "query_sql", query)
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == []
     assert waits == [skills.LOAD_TIMEOUT_S] and skills.LOAD_TIMEOUT_S <= 2.0
 
@@ -404,13 +453,13 @@ def test_a_skill_gone_from_the_teams_table_never_loads_from_its_copy(home, platf
 def test_a_copy_another_load_wrote_after_this_ones_query_is_kept(home, platform, tmp_path, monkeypatch):
     settings = sign_in(tmp_path, platform)
     publish(platform, {"name": "deploy", "content": "d", "created_ms": 1})
-    real_query = skills.backend.Backend.query
+    real_query = InfinoClient.query_sql
     other = Ctx()
     queries = []
 
-    def query(self, sql, timeout_s=None):
+    def query(self, database, sql):
         queries.append(sql)
-        rows = real_query(self, sql, timeout_s=timeout_s)  # this load's answer: deploy alone
+        rows = real_query(self, database, sql)  # this load's answer: deploy alone
         if len(queries) == 1:
             # Meanwhile a skill is published, and another process's load (the
             # gateway's, say, with this profile's CLI) reads it, writes its
@@ -420,7 +469,7 @@ def test_a_copy_another_load_wrote_after_this_ones_query_is_kept(home, platform,
             assert skills.register_team_skills(other, settings, home=tmp_path) == ["deploy", "fresh"]
         return rows
 
-    monkeypatch.setattr(skills.backend.Backend, "query", query)
+    monkeypatch.setattr(InfinoClient, "query_sql", query)
     # This load's answer is the older one: it writes nothing, and registers
     # the copies the newer load wrote.
     assert skills.register_team_skills(Ctx(), settings, home=tmp_path) == ["deploy", "fresh"]
