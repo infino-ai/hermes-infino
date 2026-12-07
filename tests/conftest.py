@@ -35,6 +35,9 @@ INFINO_ENV = ("INFINO_API_KEY", "INFINO_TEAM_DATABASE", "INFINO_URL", "INFINO_PE
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     embed.use(fake_embed)
+    # The CLI wraps what it prints to the terminal's width; tests that check
+    # its words read them unwrapped, and the width tests set their own.
+    monkeypatch.setenv("COLUMNS", "1000")
     monkeypatch.setattr(mirror, "SETTLE_MS", 0)
     monkeypatch.setattr(backend, "SETTLE_MS", 0)
     monkeypatch.setattr(backend, "SYNC_DELAY_S", TEST_SYNC_DELAY_S)
