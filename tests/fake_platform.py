@@ -47,6 +47,7 @@ class FakePlatform:
         self.requests: list[tuple[str, str]] = []
         self.busy_appends = 0          # next N appends answer 409
         self.rate_limited = 0          # next N POSTs answer 429, the account's rate limit
+        self.console_conflicts = 0     # next N signed-in console requests answer 412, a concurrent change
         self.failed_appends = 0        # next N appends answer 500 (not retried)
         self.trials = 0                # free accounts handed out
         self.hybrid_refused = False    # hybrid search answers 400 (no embedder)
@@ -296,6 +297,9 @@ class FakePlatform:
             return 201, {"redirect_to": "/"}, None
         if session is None:
             return 401, {"error": "no valid session"}, None
+        if self.console_conflicts > 0:
+            self.console_conflicts -= 1
+            return 412, {"error": "changed meanwhile; try again"}, None
         if route == ["whoami"]:
             return 200, {"email": session, "user_id": self.accounts[session]["user_id"]}, None
         if route == ["keys"] and method == "GET":
