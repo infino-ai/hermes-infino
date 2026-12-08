@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A first install of hermes-infino from the README, at a given commit, in a
+# A first install of hermes-infino by hand (docs/install.md), at a given commit, in a
 # throwaway HOME, then real Hermes sessions that exercise kept (superseded)
 # memories and recall. Each check prints PASS or FAIL; the run's files stay
 # under e2e/runs/.
@@ -46,7 +46,7 @@ HH=$HOME/.hermes
 NODE_BIN=$(ls -d "$HH"/tools/node-*/bin 2>/dev/null | head -n 1)
 echo "node $NODE_BIN"
 
-step "2. the Infino tools (README step 1)"
+step "2. the Infino tools (docs/install.md step 1)"
 cd "$CR/work"
 PATH=$NODE_BIN:$PATH npm install --prefix "$HH/infino-client" @infino-ai/mcp-server@0.25.0 @infino-ai/code-context@0.6.0 > "$CR/npm-install.log" 2>&1
 echo "npm install exit=$?"
@@ -58,7 +58,7 @@ for f in "$TOOLS" "$CLIENT"; do
 done
 ok "installed the MCP server and the chunker"
 
-step "3. the plugin at $SHA (README step 2)"
+step "3. the plugin at $SHA (docs/install.md step 2)"
 "$HERMES" plugins install https://github.com/infino-ai/hermes-infino/tree/main/hermes_infino --enable --yes-deps --ref "$SHA" > "$CR/plugin-install.log" 2>&1
 echo "install exit=$?"; tail -n 8 "$CR/plugin-install.log"
 # The Python Hermes runs plugins with: the one under its home that has the plugin's dependencies.
@@ -70,7 +70,7 @@ done
 grep -q memory_history "$HH/plugins/infino/tables.py" && ok "the installed plugin is the branch (keeps a memory history)" || { bad "installed plugin lacks the change"; exit 1; }
 echo "memory.provider = $("$HERMES" config get memory.provider 2>&1 | tail -n 1)"
 
-step "4. config (README step 3) and a model"
+step "4. config (docs/install.md step 3) and a model"
 "$HERMES" config set model.default anthropic/claude-sonnet-5.5 > /dev/null 2>&1
 "$HERMES" config set model.provider openrouter > /dev/null 2>&1
 "$HERMES" config set mcp_servers.infino.command hermes > /dev/null 2>&1

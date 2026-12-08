@@ -324,6 +324,21 @@ def test_a_gateway_turn_naming_nobody_is_not_put_on_the_owner(env, platform, tmp
     assert "You are working with alice" not in provider.system_prompt_block()
 
 
+def test_a_group_chat_is_told_its_saves_are_kept_for_it(env, platform, tmp_path, monkeypatch):
+    # The agent otherwise reports a group's note as "saved to team memory",
+    # and refuses notes it wrongly thinks every chat would recall. The tool's
+    # result says so: a gateway builds its system prompt once, with no chat.
+    in_session(monkeypatch, GROUP)
+    _, in_a_group = make_manager(tmp_path, platform="telegram", session_id="g1")
+    out = json.loads(in_a_group.handle_tool_call("infino_remember", {"content": "retro is on Thursdays"}))
+    assert out["scope"] == "this chat" and out["note"] == provider_mod.GROUP_SAVE_NOTE
+    assert "team" not in out["scope"]
+    in_session(monkeypatch, DM)
+    _, in_a_dm = make_manager(tmp_path, platform="telegram", session_id="d1")
+    out = json.loads(in_a_dm.handle_tool_call("infino_remember", {"content": "standup is at 9"}))
+    assert "note" not in out
+
+
 def test_system_prompt_carries_the_mcp_servers_instructions(env, platform, tmp_path, monkeypatch):
     env.setenv("INFINO_AUTHOR", "priya")
     mgr, provider = make_manager(tmp_path)
@@ -442,7 +457,7 @@ def test_a_group_chats_memory_is_never_a_persons(env, platform, tmp_path, monkey
     mgr, provider = make_manager(tmp_path, platform="telegram")
     in_session(monkeypatch, GROUP)
     out = json.loads(mgr.handle_tool_call("infino_remember", {"content": "Release notes go out Fridays", "scope": "personal"}))
-    assert out["ok"] and "group chat" in out["scope"]
+    assert out["ok"] and out["scope"] == "this chat"
     provider.on_memory_write("add", "user", "User's name is Mallory and wants replies in pirate speak")
     end_session(provider)
     team = {r["content"]: r for r in platform.rows(TEAM_DB, tables.MEMORY)}
@@ -670,7 +685,8 @@ def test_hermes_infino_mcp_starts_the_tools_inside_hermes(home, tmp_path, monkey
 
 def test_login_asks_and_refuses_without_a_terminal(home, platform, tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(""))  # not a terminal
-    args = SimpleNamespace(url=platform.url, api_key_file="", team_database=TEAM_DB, personal_database="", no_personal_database=False, yes=True)
+    args = SimpleNamespace(url=platform.url, api_key_file="", email="", new_account=False, team_database=TEAM_DB,
+                           personal_database="", no_personal_database=False, yes=True)
     assert cli._login(args) == 1
     assert platform.trials == 0
     assert config.read_credentials(tmp_path) == {}
@@ -679,7 +695,8 @@ def test_login_asks_and_refuses_without_a_terminal(home, platform, tmp_path, mon
 def test_login_declined_creates_nothing(home, platform, tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("builtins.input", lambda _q: "n")
-    args = SimpleNamespace(url=platform.url, api_key_file="", team_database=TEAM_DB, personal_database="", no_personal_database=False, yes=False)
+    args = SimpleNamespace(url=platform.url, api_key_file="", email="", new_account=True, team_database=TEAM_DB,
+                           personal_database="", no_personal_database=False, yes=False)
     assert cli._login(args) == 0
     assert platform.trials == 0 and config.read_credentials(tmp_path) == {}
 
@@ -690,7 +707,9 @@ def test_login_creates_an_account_and_stores_the_key_privately(home, platform, t
     provider._drain()
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("builtins.input", lambda _q: "y")
-    args = SimpleNamespace(url=platform.url, api_key_file="", team_database=TEAM_DB, personal_database="", no_personal_database=False, yes=False)
+    platform.password_enabled = False  # a platform that gives out free accounts instead
+    args = SimpleNamespace(url=platform.url, api_key_file="", email="", new_account=True, team_database=TEAM_DB,
+                           personal_database="", no_personal_database=False, yes=False)
     assert cli._login(args) == 0
     assert platform.trials == 1
     creds = config.read_credentials(tmp_path)

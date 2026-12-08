@@ -40,11 +40,16 @@ def quick(monkeypatch):
     for name in [n for n in os.environ if n.startswith("HERMES_SESSION_")]:
         monkeypatch.delenv(name)
     embed.use(fake_embed)
+    # The CLI wraps what it prints to the terminal's width; tests that check
+    # its words read them unwrapped, and the width tests set their own.
+    monkeypatch.setenv("COLUMNS", "1000")
     monkeypatch.setattr(mirror, "SETTLE_MS", 0)
     monkeypatch.setattr(backend, "SETTLE_MS", 0)
     monkeypatch.setattr(backend, "SYNC_DELAY_S", TEST_SYNC_DELAY_S)
     backend._backends.clear()
     skills._loaded_at.clear()
+    skills._refreshers.clear()  # a test's refresh thread stops once it is no longer the one
+    skills._stamps.clear()
     privacy._sessions.clear()  # what one test noted about its sessions is not another's
     traces._started.clear()
     traces._buffers.clear()
