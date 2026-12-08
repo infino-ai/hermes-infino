@@ -11,7 +11,7 @@ context:
 
 in the profile's `config.yaml`, and Hermes uses it from the next session on.
 
-Before every model request, the engine asks Infino for the agent's current step (its last message and the calls in it, or the ask it hasn't answered yet). The question is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session in the same statement, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). The request is then:
+When a request would leave anything out, the engine first asks Infino for the agent's current step (its last message and the calls in it, or the ask it hasn't answered yet). The question is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session in the same statement, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). The request is then:
 
 - the system prompt and the running turn (the ask the agent is working on and every step since), as Hermes built them;
 - once the running turn passes about 240,000 characters, its oldest results are each replaced by a line naming the call, 120,000 characters at a time, so most requests start as the one before did and the provider's prompt cache holds;
