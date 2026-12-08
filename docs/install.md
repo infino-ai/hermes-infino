@@ -54,7 +54,9 @@ hermes config set INFINO_AUTHOR Dana
 3. Finds Node.js 22.19 or newer (Hermes's own first, then `node` on `PATH`), or asks Hermes to install its Node.
 4. Steps 1 to 4 above. Step 4 asks for your full name, defaulting to the one set before, else `$USER`.
 5. Runs `hermes infino status` to check the plugin loads, and offers to sign in (`hermes infino login`).
-6. If it installed Hermes, runs `hermes setup` to choose a model, last, so Hermes's questions do not stop the install halfway. With `--yes` or without a terminal, it says to run `hermes setup` instead.
+6. If it installed Hermes, offers `hermes setup` to choose a model, then Hermes's gateway service question, last, so Hermes's questions do not stop the install halfway. A run that stops before this step offers it again next time. With `--yes` or without a terminal, it ends by saying to run `hermes setup`.
+
+Hermes's installer runs here without its questions (`--non-interactive`), so this installer asks the two it would have asked first: on a Mac without Apple's Command Line Tools (which give macOS its `git`), it starts Apple's installer and waits for it; on a minimal Linux without `libatomic`, which Hermes's Node needs, it asks for your sudo password so Hermes can install it.
 
 Running it again changes nothing that is already right: the tools are installed again at the same versions, the plugin is reinstalled from main (`--force`), the settings are set to the same values, and the name you gave before is the default.
 

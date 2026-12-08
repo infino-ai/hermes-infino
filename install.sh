@@ -53,8 +53,12 @@ REF=""
 REF_LABEL=""
 UNINSTALL=false
 PURGE=false
-# Set when this run installed Hermes: its setup (choosing a model) then runs last.
-HERMES_FRESH=false
+# Written when this installer installs Hermes without its setup (choosing a
+# model), and removed once `hermes setup` finishes: a run that dies before the
+# setup leaves it, so the next run still offers the setup.
+SETUP_PENDING="$HERMES_HOME/.infino-hermes-setup-pending"
+# How long to wait for Apple's Command Line Tools to install (seconds).
+CLT_WAIT_S=900
 
 # -- output ---------------------------------------------------------------------
 
@@ -227,12 +231,15 @@ ensure_hermes() {
     if ! find_hermes; then
         say "Hermes Agent is not installed (no \`hermes\` on PATH or in ~/.local/bin)."
         if yes_to "Install it now with its installer ($HERMES_INSTALLER)? [Y/n] " y; then
-            # --skip-setup: on a terminal, the Hermes installer would otherwise run
-            # `hermes setup` and its other questions here, in the middle of this
-            # install; setup runs at the end instead (setup_hermes).
-            curl -fsSL "$HERMES_INSTALLER" | bash -s -- --skip-setup \
+            cache_sudo_for_libatomic
+            # --non-interactive: on a terminal, the Hermes installer would otherwise
+            # run `hermes setup` and its other questions here, in the middle of this
+            # install; setup runs at the end instead (setup_hermes). The two
+            # questions it asks before that are asked here first (check_mac_git,
+            # cache_sudo_for_libatomic).
+            curl -fsSL "$HERMES_INSTALLER" | bash -s -- --non-interactive \
                 || die "the Hermes installer failed; see its output above."
-            HERMES_FRESH=true
+            mkdir -p "$HERMES_HOME" && : > "$SETUP_PENDING"
             export PATH="$HOME/.local/bin:$PATH"
             find_hermes || die "Hermes installed, but \`hermes\` is not on PATH. Open a new terminal and run this again."
         else
@@ -297,7 +304,42 @@ check_tools() {
     local missing=() tool
     for tool in git curl df awk; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
     [ ${#missing[@]} -eq 0 ] || die "missing: ${missing[*]}. Install them with your package manager, then run this again."
+    check_mac_git
     ok "git, curl"
+}
+
+git_runs() { git --version >/dev/null 2>&1; }
+
+# macOS's git comes with Apple's Command Line Tools. Without them /usr/bin/git
+# is a stub that passes `command -v git` but does not run, and the Hermes
+# installer, run without questions, stops. On a terminal, start Apple's
+# installer and wait for it, as the Hermes installer does when it may ask.
+check_mac_git() {
+    [ "$(uname -s)" = Darwin ] || return 0
+    xcode-select -p >/dev/null 2>&1 && git_runs && return 0
+    can_ask || die "git needs Apple's Command Line Tools. Run \`xcode-select --install\`, then this again."
+    say "git needs Apple's Command Line Tools: click Install in the macOS dialog and accept the license."
+    xcode-select --install >/dev/null 2>&1 || true
+    local waited=0
+    until xcode-select -p >/dev/null 2>&1 && git_runs; do
+        [ "$waited" -lt "$CLT_WAIT_S" ] \
+            || die "the Command Line Tools did not finish installing. Run \`xcode-select --install\`, then this again."
+        sleep 5
+        waited=$((waited + 5))
+    done
+    ok "Apple's Command Line Tools"
+}
+
+# Hermes's Node links libatomic.so.1, absent on minimal Debian and RHEL hosts.
+# The Hermes installer installs it with `sudo -n`, so cache sudo's password now,
+# while there is a terminal to type it on; run without questions, it does not ask.
+cache_sudo_for_libatomic() {
+    [ "$(uname -s)" = Linux ] && can_ask && [ "$(id -u)" -ne 0 ] || return 0
+    command -v sudo >/dev/null 2>&1 || return 0
+    ldd --version 2>&1 | grep -qi musl && return 0
+    { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libatomic\.so\.1' && return 0
+    say "Node.js needs libatomic.so.1; sudo may ask for your password to install it."
+    sudo -v </dev/tty || warn "sudo failed; if Node.js fails, install libatomic (Debian/Ubuntu: libatomic1) and run this again."
 }
 
 check_disk() {
@@ -418,13 +460,22 @@ signed_in() { [ -f "$HERMES_HOME/infino/credentials.json" ]; }
 
 # Hermes's own setup (which model to use), for a Hermes this run installed:
 # last, once the plugin is in, so nothing it starts stops this install halfway.
+# Hermes's setup, when this installer installed Hermes without it (now or on an
+# earlier run that stopped before it), and then its gateway service question,
+# as the Hermes installer would have asked them. Declined, it is not offered again.
 setup_hermes() {
-    [ "$HERMES_FRESH" = true ] || return 0
-    if can_ask; then
-        step "Setting up Hermes"
-        run_hermes setup </dev/tty || warn "Hermes setup did not finish; run \`hermes setup\` to choose a model."
+    [ -f "$SETUP_PENDING" ] && can_ask || return 0
+    step "Setting up Hermes"
+    if ! yes_to "Hermes is not set up yet. Choose a model now (\`hermes setup\`)? [Y/n] " y; then
+        rm -f "$SETUP_PENDING"
+        return 0
+    fi
+    if run_hermes setup </dev/tty; then
+        rm -f "$SETUP_PENDING"
+        run_hermes gateway install --if-missing </dev/tty \
+            || warn "the gateway service was not installed; run \`hermes gateway install\` to install it."
     else
-        say "Hermes was installed without its setup; run \`hermes setup\` to choose a model."
+        warn "Hermes setup did not finish; run \`hermes setup\` to choose a model."
     fi
 }
 
@@ -460,6 +511,7 @@ install() {
     echo
     say "${BOLD}Done.${RESET} Start Hermes with \`hermes\`. The first start downloads the embedding model in the background (about 90 MB, once)."
     signed_in || say "Everything stays on this machine until you sign in: \`hermes infino login\`."
+    [ ! -f "$SETUP_PENDING" ] || say "Next: run \`hermes setup\` to choose a model; Hermes was installed without its setup."
 }
 
 uninstall() {
@@ -487,6 +539,7 @@ uninstall() {
         run_hermes config unset INFINO_AUTHOR </dev/null >/dev/null 2>&1 || true
     fi
     rm -rf "$CLIENT_DIR"
+    rm -f "$SETUP_PENDING"
     ok "plugin, Infino tools ($CLIENT_DIR) and their settings removed"
     if [ "$PURGE" = true ]; then
         if [ "$ASSUME_YES" = true ] || yes_to "Delete $HERMES_HOME/infino, this machine's copy of memory, conversations and traces? This cannot be undone. [y/N] " n; then
