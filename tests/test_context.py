@@ -1,8 +1,9 @@
 """The Infino context engine against Hermes's own engine loading and request
-selection, and a fake platform: a request keeps the system prompt and the
-running turn, leaves earlier turns (and a large turn's oldest results) in
-Infino, and ends with what Infino's hybrid search returns for the current
-step; compaction makes no model call."""
+selection, and a fake platform: a request keeps the system prompt, the
+previous exchange and the running turn, leaves earlier turns (and the oldest
+of a large turn's results) in Infino, and ends with what Infino's hybrid
+search returns for the current step; compaction makes no model call unless
+Infino cannot bring the session within the model's context."""
 
 from __future__ import annotations
 
@@ -170,10 +171,15 @@ def test_a_returned_result_keeps_hermess_untrusted_data_block(tool, wrapped):
         assert held == attack
 
 
+PREVIOUS = {"role": "user", "content": "What did you find?"}
+
+
 def running_turn(results: int = 3) -> list[dict]:
-    """A request whose first turn ended with the agent's reply, then a new
-    ask and `results` steps of the turn that answers it."""
-    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
+    """A request whose first turn ended with the agent's reply, then a short
+    exchange (PREVIOUS and its answer), then a new ask and `results` steps of
+    the turn that answers it."""
+    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."}, dict(PREVIOUS),
+                                      {"role": "assistant", "content": "Two bugs in the loader."},
                                       {"role": "user", "content": "Now fix it."}]
     for i in range(results):
         call = f"fix_{i}"
@@ -184,23 +190,32 @@ def running_turn(results: int = 3) -> list[dict]:
     return messages
 
 
-def test_a_new_ask_leaves_the_earlier_turns_in_infino():
-    """The turn ended with the agent's reply: the request is the prompt and the
-    new ask, with what Infino returned for it."""
-    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."},
-                                      {"role": "user", "content": "Now fix it."}]
+def test_a_new_ask_keeps_the_previous_exchange_and_leaves_earlier_turns_in_infino():
+    """The request is the prompt, the previous exchange and the new ask, with
+    what Infino returned for it. The previous exchange goes whatever Infino
+    returns: it may not be in Infino yet (its rows reach the cloud seconds
+    after they are written; a gateway writes a turn when it ends), and the new
+    ask may only make sense with it."""
+    previous = [{"role": "user", "content": "Plan the fix."},
+                {"role": "assistant", "content": "PLAN: step1, step2, step3"}]
+    messages = request(results=30) + [{"role": "assistant", "content": "Reviewed."}, *previous,
+                                      {"role": "user", "content": "ok do step 2 now"}]
     asked = []
     out = context.select(messages, SESSION, lambda query, session: asked.append(query) or [ROW])
-    assert asked == ["Now fix it."]
-    assert len(out) == 2 and out[0] == messages[0]
-    assert ask_text(out).startswith("Now fix it.\n\n" + context.CONTEXT_MARK)
+    assert asked == ["ok do step 2 now"]
+    assert out[0] == messages[0] and out[1:3] == previous
+    assert len(out) == 4 and ask_text(out, 3).startswith("ok do step 2 now\n\n" + context.CONTEXT_MARK)
+    # A second ask: the first turn is the previous exchange, and nothing came before it.
+    second = request(results=3) + [{"role": "assistant", "content": "Reviewed."},
+                                   {"role": "user", "content": "Now fix it."}]
+    assert context.select(second, SESSION, answer(ROW)) is None
 
 
 def test_the_running_turn_goes_whole():
     messages = running_turn()
-    ask = messages.index({"role": "user", "content": "Now fix it."})
+    kept = messages.index(PREVIOUS)
     out = context.select(messages, SESSION, answer(ROW))
-    assert out[0] == messages[0] and out[1:-1] == messages[ask:]
+    assert out[0] == messages[0] and out[1:-1] == messages[kept:]
     assert ask_text(out, -1).startswith(context.CONTEXT_MARK)
     # A correction made while the turn ran carries the turn on; it starts no new one.
     corrected = messages[:-2] + [
@@ -208,17 +223,17 @@ def test_the_running_turn_goes_whole():
         {"role": "user", "content": "Use the other file.",
          "api_content": context.CORRECTION_MARK + "\n\nUse the other file."},
     ] + messages[-2:]
-    assert context.select(corrected, SESSION, answer(ROW))[1:-1] == corrected[ask:]
+    assert context.select(corrected, SESSION, answer(ROW))[1:-1] == corrected[kept:]
 
 
 def test_a_gateways_running_turn_leaves_nothing_out():
     """A gateway's turn is written to Infino when it ends, not as it runs:
     until then it is in Infino nowhere, so none of its results is left out,
-    however large. The earlier turn is."""
+    however large. The turns before the previous exchange are."""
     messages = running_turn(results=10)
-    ask = messages.index({"role": "user", "content": "Now fix it."})
+    kept = messages.index(PREVIOUS)
     out = context.select(messages, SESSION, answer(ROW), gateway=True)
-    assert out[1:-1] == messages[ask:]
+    assert out[1:-1] == messages[kept:]
     elsewhere = context.select(messages, SESSION, answer(ROW))
     assert [left_out(c) for c in tool_contents(elsewhere)] == [True] * 4 + [False] * 6
 
@@ -284,6 +299,8 @@ def test_the_search_is_one_statement_filtered_to_the_session():
     assert sql.endswith(f"WHERE session_id IN ('{SESSION}', 'earlier') ORDER BY score DESC LIMIT 50")
     keyword = context.search_sql("recordApplied", (SESSION,), vector=False)
     assert "FROM bm25_search('conversations', 'tool_result', 'recordApplied', 50) " in keyword
+    said = context.search_sql("recordApplied", (SESSION,), vector=False, column="content")
+    assert "FROM bm25_search('conversations', 'content', 'recordApplied', 50) " in said
 
 
 def test_the_search_reads_only_columns_the_table_has():
@@ -314,6 +331,18 @@ def test_the_engine_searches_this_session_ranked_for_the_step(env, platform):
     assert [r["seq"] for r in rows] == [8, 4]  # this session's, in the grader's order
     assert platform.reranked[-1]["rerank"]["question"] == "recordApplied"
     assert searched(platform) == {TEAM_DB}  # hybrid, refused for a keyword-only table, then keyword
+
+
+def test_a_keyword_only_search_finds_what_was_said_too(env, platform):
+    """Without vectors, the search reads what a tool returned and what was
+    said: the agent's plan comes back as well as a file it read."""
+    keyword_conversations(platform, TEAM_DB, [
+        found_row(4, "recordApplied writes the record after the load"),
+        found_row(5, "PLAN: fix recordApplied first", role="assistant"),
+        found_row(6, "Do recordApplied next", role="user"),
+    ])
+    rows = InfinoContextEngine()._search("recordApplied", SESSION)
+    assert sorted(r["seq"] for r in rows) == [4, 5, 6]
 
 
 def test_a_statement_naming_a_column_the_table_lacks_is_refused(env, platform):
@@ -412,27 +441,40 @@ def test_hermes_sends_what_the_engine_selects(home):
     assert history == messages[1:]  # Hermes's saved history is untouched
 
 
-def test_the_engine_is_on_by_default_and_a_chosen_one_stays(home, tmp_path):
-    from hermes_cli.config import load_config_readonly
+def test_loading_the_plugin_chooses_no_engine(home, monkeypatch):
+    """A profile chooses the engine itself (`context.engine: infino`): loading
+    the plugin leaves config.yaml as it is."""
+    from hermes_cli.config import cfg_get, read_raw_config
 
-    context.ensure_engine()  # a profile that has chosen no engine
-    assert load_config_readonly()["context"]["engine"] == "infino"
-    (tmp_path / "config.yaml").write_text("context:\n  engine: compressor\n")
-    context.ensure_engine()  # one that chose Hermes's built-in engine keeps it
-    assert load_config_readonly()["context"]["engine"] == "compressor"
+    from hermes_infino import live as live_mod, provider, skills, traces
+
+    monkeypatch.setattr(provider, "InfinoMemoryProvider", MagicMock)
+    for module in (live_mod, traces):
+        monkeypatch.setattr(module, "register_hooks", lambda ctx: None)
+    monkeypatch.setattr(skills, "register_team_skills", lambda ctx: None)
+    ctx = MagicMock()
+    hermes_infino.register(ctx)
+    ctx.register_memory_provider.assert_called_once()
+    assert not cfg_get(read_raw_config(), "context", "engine")
 
 
 def test_the_engine_is_not_hermess_compressor():
-    """Nothing is summarized: everything is in Infino, searched for each step."""
+    """Requests carry what Infino returns: nothing is summarized while Infino
+    can bring the session within the model's context."""
     engine = InfinoContextEngine()
     assert isinstance(engine, ContextEngine) and not isinstance(engine, ContextCompressor)
 
 
 def compacting(rows=(ROW,), context_length: int = 20_000) -> InfinoContextEngine:
+    """An engine whose search answers with `rows`, and whose fallback to
+    Hermes's compressor records what it was handed (`summarized`) and hands
+    it back as it is."""
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=context_length)
     engine.bind_session_state(session_id=SESSION)
     engine._search = lambda query, session, messages=None: list(rows)
+    engine.summarized = []
+    engine._summarize = lambda messages, **kwargs: engine.summarized.append(messages) or messages
     return engine
 
 
@@ -451,11 +493,12 @@ def test_compaction_leaves_in_infino_what_a_request_does():
 
 
 def test_compaction_leaves_the_earlier_turns_in_infino_with_a_line():
+    """The turns before the previous exchange go, with a line on its ask."""
     messages = running_turn()
-    ask = messages.index({"role": "user", "content": "Now fix it."})
+    kept = messages.index(PREVIOUS)
     out = compacting(context_length=200_000).compress(messages)
-    assert out[0] == messages[0] and out[2:] == messages[ask + 1:]
-    assert ask_text(out).startswith(f"Now fix it.\n\n[{ask - 1} " + context.LEFT_OUT_MARK)
+    assert out[0] == messages[0] and out[2:] == messages[kept + 1:]
+    assert ask_text(out).startswith(f"What did you find?\n\n[{kept - 1} " + context.LEFT_OUT_MARK)
     assert tables.session_sql(tables.sql_string(SESSION)) in ask_text(out)
 
 
@@ -546,8 +589,12 @@ def test_compaction_within_the_budget_takes_out_only_what_a_request_does():
     assert len(out) == len(small) and [left_out(c) for c in tool_contents(out)] == [True, False, False]
 
 
-def test_compaction_without_an_answer_from_infino_keeps_the_session():
-    """Nothing is known to be in Infino: nothing is left out."""
+def test_compaction_without_an_answer_from_infino_falls_back_to_hermess_compressor():
+    """Nothing is known to be in Infino (not signed in, the cloud down or
+    slow, a personal session with no personal database), so nothing is left
+    out of the history for it. A session still over the threshold goes to
+    Hermes's own compressor, as it would without this engine: Hermes ends the
+    turn when a compaction frees nothing. One within the threshold stays."""
     messages = request(results=30)
 
     def failed(query, session, messages=None):
@@ -557,6 +604,40 @@ def test_compaction_without_an_answer_from_infino_keeps_the_session():
         engine = compacting()
         engine._search = search
         assert engine.compress(messages) == messages
+        assert engine.summarized == [messages]
+    small = request(results=1, chars=1_000)
+    engine = compacting(rows=())
+    assert engine.compress(small) == small and engine.summarized == []
+
+
+def test_a_gateways_one_long_turn_falls_back_to_hermess_compressor():
+    """A gateway's running turn is in Infino nowhere until it ends, so none of
+    it may go: a single turn over the threshold goes to Hermes's compressor."""
+    engine = compacting()
+    engine.on_session_start(SESSION, platform="telegram")
+    messages = request(results=30)
+    assert engine.compress(messages) == messages and engine.summarized == [messages]
+
+
+def test_the_fallback_is_hermess_compressor_for_the_sessions_model(monkeypatch):
+    """Built once, for the model Hermes runs the session on, and handed what
+    Hermes handed compress(). Another agent's engine gets its own."""
+    handed = []
+    monkeypatch.setattr(ContextCompressor, "compress",
+                        lambda self, messages, **kwargs: handed.append((self, kwargs)) or messages[:2])
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=20_000, base_url="http://models.test/v1")
+    engine.bind_session_state(session_id=SESSION)
+    engine._search = lambda query, session, messages=None: None
+    messages = request(results=30)
+    assert engine.compress(messages, focus_topic="the loader") == messages[:2]
+    assert engine.compress(messages) == messages[:2]
+    [(compressor, kwargs), (again, _)] = handed
+    assert isinstance(compressor, ContextCompressor) and again is compressor
+    assert compressor.model == "test-model" and compressor.base_url == "http://models.test/v1"
+    assert kwargs["focus_topic"] == "the loader"
+    clone = engine.clone_for_agent()
+    assert clone._compressor is None and engine._compressor is compressor
 
 
 @pytest.mark.parametrize("where", ["telegram", "cli"])
@@ -568,15 +649,15 @@ def test_compaction_on_a_gateway_keeps_the_turn_its_provider_has_not_written(hom
     engine = compacting()
     engine.on_session_start(SESSION, platform=where)
     messages = running_turn(results=10)
-    ask = messages.index({"role": "user", "content": "Now fix it."})
+    kept = messages.index(PREVIOUS)
     out = engine.compress(messages)
-    assert ask_text(out).startswith("Now fix it.")  # its ask, with a line on the turns left in Infino
+    assert ask_text(out).startswith("What did you find?")  # the previous ask, with a line on what went
     if where == "cli":
         # Written as it ran: everything before the current step can go, as the budget needs.
         assert tool_contents(out)[-1] == messages[-1]["content"]
         assert all(left_out(c) for c in tool_contents(out)[:-1])
         return
-    assert out[2:] == messages[ask + 1:]  # the turn, as it was
+    assert out[2:] == messages[kept + 1:]  # the previous exchange and the turn, as they were
     provider.sync_turn("Now fix it.", "Fixed.", session_id=SESSION, messages=out[1:])
     provider._drain()
     rows = sorted(local_rows(tmp_path, tables.CONVERSATIONS), key=lambda r: r["seq"])

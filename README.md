@@ -78,7 +78,7 @@ How each table is filled, how forgetting works, where the files live and how the
 
 - [Running a fleet](docs/fleet.md): one team database, a key of its own for every person and bot.
 - [The Infino tools](docs/tools.md): the search tools the agent gets, and which accounts get which.
-- [Smaller requests in long sessions](docs/context.md): the context engine, which sends what Infino ranks for the agent's current step instead of the whole history.
+- [Smaller requests in long sessions](docs/context.md): a context engine a profile can turn on, which sends what Infino ranks for the agent's current step instead of the session's earlier turns.
 - [Settings](docs/settings.md): every setting, and which one wins.
 
 ## Development
