@@ -739,13 +739,25 @@ class InfinoMemoryProvider(MemoryProvider):
         group chat's the turn is in; a USER.md entry may be the owner's where
         the turn may write the owner's personal memory outside any group chat;
         a job is the owner's only from the owner's own turn. A subagent's are
-        the session's that started it (privacy.writer_of)."""
+        the session's that started it (privacy.writer_of).
+
+        Also noted: the shared chat the turn is in, which tags its
+        conversation and trace rows and limits what its Infino tools read
+        (scoping.py). A shared chat is a group chat (a gateway group or
+        channel, a chat of no known type, a webhook route the owner does not
+        call their own) or a turn several parties may share (_multi_party),
+        which, with no gateway chat to key it, is keyed by its session."""
         if not self._settings or self._agent_context == SUBAGENT_CONTEXT:
             return
+        if chat.group:
+            shared: Optional[str] = chat.key
+        else:
+            shared = chats.session_chat(self._session_id) if self._multi_party() else None
         privacy.note_writer(self._session_id, privacy.Writer(
             chat=chat.key if chat.group else "",
             owners_entries=not chat.group and self._keeps_personal(chat),
-            owners_jobs=self._owners_own() and not self._multi_party()))
+            owners_jobs=self._owners_own() and not self._multi_party(),
+            shared=shared))
 
     @staticmethod
     def _kept_for(written_in: Optional[frozenset[str]]) -> chats.Chat:
@@ -1257,6 +1269,8 @@ class InfinoMemoryProvider(MemoryProvider):
             "author": author if role == "user" else "",
             "profile": self._profile,
             "platform": self._platform,
+            # The chat it was said in, as the session's latest turn noted it.
+            tables.CHAT: privacy.transcript_chat(session),
             "created_ms": _now_ms(),
         }
 
@@ -1467,6 +1481,9 @@ class InfinoMemoryProvider(MemoryProvider):
         if new_session_id == previous:  # compacted in place, or /undo: the same session
             return
         note_identity(new_session_id, self._author, self._profile)
+        # The turn goes on under the new id (a compaction mid-turn): its writes,
+        # and what its Infino tools may read, are the same chat's.
+        self._note_writer(self._chat())
         carried_on = not reset and kwargs.get("reason") != RESUME_REASON
         if parent_session_id and parent_session_id != new_session_id and carried_on:
             self._carry_on(parent_session_id, new_session_id)

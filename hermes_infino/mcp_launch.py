@@ -61,10 +61,15 @@ from pathlib import Path
 # reaches the team database only (INFINO_MCP_SCOPE), not every database the
 # key may see, so never the personal one. Not signed in, it is pointed at the
 # team tables' folder, and the personal folder beside it is not in its reach.
+# In both, a call may be limited to some values of the `chat` column
+# (INFINO_MCP_ROW_SCOPE_COLUMN): in a shared chat the plugin sets the call's
+# `scope` to the team's and that chat's (scoping.py), and a server that takes
+# no `scope` is refused there.
 PRIMARY_TABLE = "conversations"
 PRIMARY_COLUMN = "content"
+ROW_SCOPE_COLUMN = "chat"
 LOCAL_ENV = {"INFINO_MCP_TABLE": PRIMARY_TABLE, "INFINO_MCP_TEXT_COLUMN": PRIMARY_COLUMN,
-             "INFINO_MCP_READ_ONLY": "1"}
+             "INFINO_MCP_READ_ONLY": "1", "INFINO_MCP_ROW_SCOPE_COLUMN": ROW_SCOPE_COLUMN}
 CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
 # The setting naming the server's `dist/index.js`, and the one that named the
 # tools' server before it (now the chunker alone, chunks.py).

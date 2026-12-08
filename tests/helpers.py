@@ -29,7 +29,7 @@ from run_agent import AIAgent
 from tools.memory_tool_store import MemoryStore
 from tools.thread_context import propagate_context_to_thread
 
-from hermes_infino import chats, config, embed, traces
+from hermes_infino import chats, config, embed, scoping, traces
 from hermes_infino.local import PERSONAL_DB_DIR, LocalStore
 from hermes_infino.provider import InfinoMemoryProvider
 
@@ -106,8 +106,8 @@ def wait_for(predicate, timeout: float = WRITE_WAIT_S):
 
 
 def plugin_manager() -> PluginManager:
-    """Hermes's own plugin manager, with the plugin's trace hooks registered
-    as Hermes registers them."""
+    """Hermes's own plugin manager, with the plugin's trace and scoping hooks
+    registered as Hermes registers them."""
     manager = PluginManager()
 
     class Ctx:
@@ -115,6 +115,7 @@ def plugin_manager() -> PluginManager:
             manager._hooks.setdefault(name, []).append(fn)
 
     traces.register_hooks(Ctx())
+    scoping.register_hooks(Ctx())
     return manager
 
 

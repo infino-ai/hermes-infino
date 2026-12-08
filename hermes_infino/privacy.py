@@ -72,7 +72,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from . import config
+from . import chats, config
 from .recall import TEAM
 
 logger = logging.getLogger(__name__)
@@ -299,6 +299,7 @@ class Writer:
     chat: str = ""               # the group chat a MEMORY.md entry it writes is kept for ("" for none)
     owners_entries: bool = False  # a USER.md entry it writes may be the owner's personal memory
     owners_jobs: bool = False     # a scheduled job it makes is the owner's own
+    shared: Optional[str] = None  # the shared chat it is in (its key), None outside one (scoping.py)
 
 
 @dataclass
@@ -422,6 +423,18 @@ def writer_of(session_id: str) -> Optional[Writer]:
                 return s.writer
             session = s.parent
     return None
+
+
+def transcript_chat(session_id: str) -> str:
+    """The `chat` a session's `conversations` and `traces` rows are tagged
+    with, from what its latest turn noted (writer_of): the shared chat's key
+    (scoping.py), chats.PRIVATE outside one, and chats.UNATTRIBUTED when
+    nothing here noted the session. Never "": a shared chat's tools read that
+    as the team's, and a conversation is no one chat's but its own."""
+    writer = writer_of(session_id)
+    if writer is None:
+        return chats.UNATTRIBUTED
+    return chats.PRIVATE if writer.shared is None else writer.shared
 
 
 def note_others_job(state_dir: Path, job_id: str) -> None:

@@ -81,6 +81,20 @@ CHATS_JOIN = "|"
 # a key no chat has (a chat's key is "<platform>:<chat>"), so no chat's recall
 # shows it.
 UNATTRIBUTED = "unattributed"
+# The chat a `conversations` or `traces` row of a session in no shared chat is
+# tagged with (the owner's own surfaces, a one-to-one chat): a key no chat has,
+# so the Infino tools in a shared chat never read it (scoping.py). Not "", which
+# a shared chat's tools read as the team's.
+PRIVATE = "private"
+# A shared turn with no gateway chat to key it (a hosted Group Chat room, a turn
+# another profile forwards or another agent wrote, the run of a job made in a
+# group) is keyed by its session: its tools read their own session's rows.
+SESSION_PREFIX = "session:"
+
+
+def session_chat(session_id: str) -> str:
+    """The key of a shared turn that no gateway chat keys: its session's."""
+    return f"{SESSION_PREFIX}{session_id}"
 
 
 @dataclass(frozen=True)

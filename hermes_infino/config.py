@@ -447,6 +447,11 @@ def _server() -> str:
     return _read(MCP_SERVER_ENV) or DEFAULT_MCP_SERVER
 
 
+def mcp_server() -> str:
+    """The Infino tools' name under `mcp_servers` (INFINO_MCP_SERVER)."""
+    return _server()
+
+
 def _outside_sign_in(name: str, block: dict) -> tuple[str, str, str]:
     """Setting `name` from the config block or the environment: (value, where
     it came from, the variable it is set under); ("", "", "") when neither sets

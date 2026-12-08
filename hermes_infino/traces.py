@@ -346,6 +346,8 @@ class TraceRecorder:
         # Read in the call's own context: a scheduled job's run says which job it is.
         privacy.note_cron_job(session_id or "")
         session = session_id or ""
+        # The chat the call was made in, as the session's latest turn noted it.
+        row[tables.CHAT] = privacy.transcript_chat(session)
         with _buffers_lock:
             waiting = _buffers.get(session)
             if waiting is None:

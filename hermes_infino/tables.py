@@ -75,6 +75,9 @@ MEMORY_TEXT_COLUMN = "content"
 ROW_ID = "row_id"
 STORED = "stored_ms"
 # A memory's group chat (chats.py): kept for that chat and recalled only there.
+# On a conversation or trace row, the chat it was said or made in
+# (privacy.transcript_chat): what a shared chat's Infino tools may read of
+# those tables (scoping.py).
 CHAT = "chat"
 # The earlier versions of memories, kept in a table of their own beside
 # `memory` (backend.supersede_rows): a memory Hermes replaced, or consolidated
@@ -147,6 +150,7 @@ CONVERSATIONS_SCHEMA = [
     {"name": "author", "type": "utf8"},
     {"name": "profile", "type": "utf8"},
     {"name": "platform", "type": "utf8"},
+    {"name": CHAT, "type": "utf8"},             # the chat it was said in (privacy.transcript_chat)
     {"name": "created_ms", "type": "i64"},
     {"name": CHUNK, "type": "i64"},             # which chunk of a long message (chunks.py); 0 or null for the first
     {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["content", "tool_result"], "nullable": False},
@@ -174,6 +178,7 @@ TRACES_SCHEMA = [
     {"name": "result", "type": "large_utf8"},
     {"name": "author", "type": "utf8"},         # who the turn was for, as in `conversations`
     {"name": "profile", "type": "utf8"},
+    {"name": CHAT, "type": "utf8"},             # the chat the call was made in, as in `conversations`
     {"name": "created_ms", "type": "i64"},
     {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["args", "result"], "nullable": False},
 ]
@@ -257,7 +262,10 @@ PERSONAL_TABLES = {t: TEAM_TABLES[t] for t in PERSONAL}
 # write access, where a schema change takes a key that may manage the
 # database. Rows without one read it as null. `chunk` is carried only by a
 # long message's chunks, so a table without it takes every other row as before.
-ADDED_BY_APPEND = {CONVERSATIONS: (CHUNK,)}
+# `chat` is carried by every row this version writes to `conversations` and
+# `traces`; until a table has it, a shared chat's tools read none of its rows
+# (scoping.py), and the first append adds it.
+ADDED_BY_APPEND = {CONVERSATIONS: (CHUNK, CHAT), TRACES: (CHAT,)}
 
 
 def _missing(table: str, schema: list[dict], have: set[str]) -> list[dict]:
