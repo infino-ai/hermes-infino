@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://api.platform.infino.ws"
 # This plugin's version, kept in step with pyproject.toml and plugin.yaml.
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 # What every request names itself: a front that screens clients by their
 # signature (Cloudflare's Browser Integrity Check) refuses urllib's default,
 # `Python-urllib/3.x`, with a 403 before the platform sees the request.
