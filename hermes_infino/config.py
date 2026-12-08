@@ -178,6 +178,12 @@ PERSONAL_NOTE_FILE = "personal_databases.json"
 # beside the file, so one run beside another in the same profile would save
 # a key the other revoked, or remove the key the other just made.
 SIGN_IN_LOCK = "sign_in.lock"
+# Beside the plugin's databases, written by the provider: the profile answered
+# a gateway (its platforms, one a line), and a turn that was not the owner's
+# ran on it (why, one reason a line). An empty one, from an earlier version,
+# counts the same. `answers_others` reads them.
+GATEWAY_MARK = "served_a_gateway"
+OTHERS_MARK = "served_others"
 # Owner read/write only: the file holds an API key.
 CREDENTIALS_MODE = 0o600
 # Owner only: the state directory holds every conversation, and personal
@@ -205,6 +211,48 @@ def home() -> Path:
 
 def state_dir(home_dir: Optional[Path] = None) -> Path:
     return (home_dir or home()) / STATE_DIR
+
+
+def answers_others(settings: "Settings") -> list[str]:
+    """Why this profile answers people other than its owner, from the marks
+    the provider left (GATEWAY_MARK, OTHERS_MARK): the platforms and reasons
+    they name, [] when nothing here says it does. Such a profile's agent works
+    for whoever writes to it, and any key on the machine is within its reach,
+    so the key it holds must reach no personal database (cli.py). A gateway
+    it answered counts unless the profile is one person's
+    (INFINO_PERSONAL_PROFILE: its gateway chats are the owner's own); a turn
+    that was not the owner's (a group chat, a room several parties share,
+    another agent's message) counts always."""
+    state = state_dir(settings.home)
+    marks = ([] if settings.personal_profile else [GATEWAY_MARK]) + [OTHERS_MARK]
+    reasons: list[str] = []
+    for mark in marks:
+        try:
+            text = (state / mark).read_text()
+        except FileNotFoundError:
+            continue
+        reasons.extend([line.strip() for line in text.splitlines() if line.strip()] or ["a gateway"])
+    return list(dict.fromkeys(reasons))
+
+
+def personal_reach(settings: "Settings") -> str:
+    """What is wrong when this profile answers others (answers_others) and
+    still names a personal database, which its key reaches: its agent can
+    read that key and, with it, the owner's personal data. "" when it does
+    not. Says how to put it right: a sign-in's key is revoked by `logout`,
+    and `login` then makes one for the team database alone."""
+    others = answers_others(settings) if settings.personal_database else []
+    if not others:
+        return ""
+    if KEY_ENV not in overrides(settings.home):  # the sign-in's key
+        fix = ("Run `hermes infino logout`, which revokes that key, then `hermes infino login`: on this profile "
+               f"it makes a key that reaches '{settings.team_database}' alone.")
+    else:
+        fix = (f"Replace the {KEY_ENV} set for this profile with a key that reaches '{settings.team_database}' "
+               f"alone, and unset {PERSONAL_DB_ENV}.")
+    return (f"this profile answers people other than you ({', '.join(others)}), and its key reaches your personal "
+            f"database '{settings.personal_database}': its agent can read that key, and your personal data with "
+            f"it. {fix} Keep your personal memory on a profile only you talk to.")
 
 
 def _set(value) -> str:

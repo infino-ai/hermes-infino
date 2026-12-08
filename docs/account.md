@@ -38,12 +38,18 @@ Signed in with your email and password, `login` makes a key named `hermes-<host>
 
 | | |
 | --- | --- |
-| **Databases** | The team database and your personal database, and no other |
+| **Databases** | The team database and your personal database, and no other. On a profile that [answers other people](#on-a-profile-that-answers-other-people), the team database alone |
 | **Capabilities** | `read` and `write` rows, and `manage`: make those databases and their tables (your personal database on the first sign-in, the team's tables on the first sync) |
 
 The key is shown once by the platform. `login` saves it in `$HERMES_HOME/infino/credentials.json`, readable only by you.
 
 Your personal database is named after the team database and your account, such as `hermes-team-personal-3f9a1c2e8b7d4a6f0c5e9b1d2a7f3c8e`, so it is never anyone else's. To name it yourself, add `--personal-database <name>`; to keep personal data on this machine only, add `--no-personal-database`. If it can't be created, you are still signed in, and personal data stays on your machine.
+
+### On a profile that answers other people
+
+A profile answers people other than you once it serves a gateway (unless it is set `INFINO_PERSONAL_PROFILE=on`), a group chat, a room several people share or a message from another agent, or once Hermes saves a note about someone else in its `USER.md`. Its agent can read any key kept on the machine, and use it. So on such a profile, `login` makes a key that reaches the team database alone, and personal data stays on the machine. It refuses `--personal-database` and `INFINO_PERSONAL_DATABASE` there, and a key file whose key reaches any database besides the team's.
+
+A profile that signed in before it first answered someone else may hold a key that reaches your personal database. The plugin's log then says so, `hermes infino status` shows a `key` line saying it reaches too much, and `login` stops. Run `hermes infino logout`, which revokes that key, then `hermes infino login`. For a key set as `INFINO_API_KEY`, replace it with one that reaches the team database alone, and unset `INFINO_PERSONAL_DATABASE`. Keep your personal memory on a profile only you talk to.
 
 ## Making a key yourself
 

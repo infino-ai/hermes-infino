@@ -143,7 +143,8 @@ NO_PERSONAL_SEARCH_HERE = ("your personal data is not searched here: only in you
 # Beside the plugin's databases once the profile has answered a gateway: its
 # USER.md may then hold entries about anyone who wrote in. It names each such
 # platform, one a line; an earlier version left it empty, which counts the same.
-GATEWAY_MARK = "served_a_gateway"
+# A profile so marked holds no key to a personal database (config.answers_others).
+GATEWAY_MARK = config.GATEWAY_MARK
 # Beside the plugin's databases once a turn that was not the owner's ran on the
 # profile (a group chat's, or one several parties share: _multi_party), or
 # wrote its USER.md: Hermes's background review, which follows a turn and
@@ -152,7 +153,7 @@ GATEWAY_MARK = "served_a_gateway"
 # GATEWAY_MARK does. A chat of no known type, which may be the owner's own,
 # marks nothing: the entries written in it are noted as not the owner's
 # instead (builtin.py).
-OTHERS_MARK = "served_others"
+OTHERS_MARK = config.OTHERS_MARK
 # The reasons OTHERS_MARK gives, besides a platform several parties share.
 GROUP_CHAT = "group-chat"
 BY_AGENT = "another-agent"
@@ -337,6 +338,9 @@ class _LiveTurn:
 # provider for a subagent; its messages go through its parent's, under the
 # subagent's own session.
 _live_provider: Optional["InfinoMemoryProvider"] = None
+# The profiles (home, what was said) whose key was said to reach too much
+# (_warn_personal_reach): once per process, not on every turn.
+_reach_warned: set[tuple[str, str]] = set()
 
 
 def live_provider() -> Optional["InfinoMemoryProvider"]:
@@ -415,6 +419,8 @@ class InfinoMemoryProvider(MemoryProvider):
         assert self._settings is not None
         if not local:
             self._mark_gateway()
+        else:
+            self._warn_personal_reach()
         user = _someone(kwargs.get("user_id")) if local else kwargs.get("user_id")
         self._author = str((self._settings.author if local else "") or kwargs.get("user_name")
                            or user or (self._profile if local else ""))
@@ -493,6 +499,17 @@ class InfinoMemoryProvider(MemoryProvider):
         (_shared_gateway_profile)."""
         self._mark(GATEWAY_MARK, self._platform)
 
+    def _warn_personal_reach(self) -> None:
+        """Say, loudly and once per process, that this profile answers others
+        and its key reaches the owner's personal database (config.personal_reach):
+        the key is within its agent's reach, so only a key that reaches less
+        puts it right."""
+        assert self._settings is not None
+        reach = config.personal_reach(self._settings)
+        if reach and (str(self._settings.home), reach) not in _reach_warned:
+            _reach_warned.add((str(self._settings.home), reach))
+            logger.error("infino: %s", reach)
+
     def _mark(self, mark_name: str, reason: str) -> None:
         """Add a reason to one of the marks beside the plugin's databases, once."""
         assert self._settings is not None
@@ -505,6 +522,7 @@ class InfinoMemoryProvider(MemoryProvider):
                     f.write(reason + "\n")
         except (OSError, ValueError) as e:  # unwritable, or a file that is not text: it still counts
             logger.info("infino: could not note %s (%s): %s", mark_name, reason, e)
+        self._warn_personal_reach()
 
     def _bind(self, settings: config.Settings) -> None:
         self._settings = settings
