@@ -375,7 +375,7 @@ def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypat
     assert elapsed < 0.75  # two ranked searches in a row take 0.8 s
     # With the triage pass the time runs out: no answer, the request goes as built.
     assert (out is None) is triage
-    assert triage or text in ask_text(out)
+    assert triage or text in ask_text(out, -1)
 
 
 @pytest.mark.parametrize("how", ["personal profile", "personal search", "personal job's delivery"])
@@ -734,6 +734,12 @@ def session_store(tmp_path):
     return db
 
 
+def store_of(db):
+    """The store Hermes hands an engine beside `db` (`persistence`) where its
+    SessionDB no longer reads lineage (Hermes 0.23.6 on); None before that."""
+    return None if hasattr(db, "get_compression_lineage") else db._store
+
+
 def test_a_resumed_session_finds_the_messages_of_the_sessions_it_was_compacted_from(env, platform, tmp_path):
     keyword_conversations(platform, TEAM_DB, [
         found_row(4, "recordApplied writes the record after the load"),
@@ -743,7 +749,7 @@ def test_a_resumed_session_finds_the_messages_of_the_sessions_it_was_compacted_f
     try:
         # A new process, or a gateway's agent built for the next message.
         engine = InfinoContextEngine()
-        engine.bind_session_state(db, SESSION + "-2")
+        engine.bind_session_state(db, SESSION + "-2", persistence=store_of(db))
         assert sorted(r["tool_result"] for r in engine._search("recordApplied", SESSION + "-2")) == [
             "recordApplied after the compaction", "recordApplied writes the record after the load"]
         # /resume on a running agent starts the session without binding it.
@@ -754,7 +760,7 @@ def test_a_resumed_session_finds_the_messages_of_the_sessions_it_was_compacted_f
         # A /branch, a /new and a delegate's run carry nothing of SESSION on.
         for fork in ("branch", "new", "delegate"):
             fresh = InfinoContextEngine()
-            fresh.bind_session_state(db, fork)
+            fresh.bind_session_state(db, fork, persistence=store_of(db))
             assert [r["tool_result"] for r in fresh._search("recordApplied", fork)] == [f"recordApplied in the {fork}"]
     finally:
         release_or_close(db)
@@ -769,9 +775,13 @@ def test_a_store_that_cannot_be_read_still_finds_the_sessions_own_messages(env, 
     try:
         def busy(self, session_id):
             raise sqlite3.OperationalError("database is locked")
-        monkeypatch.setattr(type(db), "get_compression_lineage", busy)
+        store = store_of(db)
+        if store is None:
+            monkeypatch.setattr(type(db), "get_compression_lineage", busy)
+        else:
+            monkeypatch.setattr(type(store.lineage), "lineage", busy)
         engine = InfinoContextEngine()
-        engine.bind_session_state(db, SESSION + "-2")
+        engine.bind_session_state(db, SESSION + "-2", persistence=store)
         assert [r["tool_result"] for r in engine._search("recordApplied", SESSION + "-2")] == [
             "recordApplied after the compaction"]
     finally:

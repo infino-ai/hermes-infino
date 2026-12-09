@@ -458,16 +458,22 @@ def _client(s: config.Settings, deadline: float) -> InfinoClient:
     return InfinoClient(s.api_key, s.url, timeout=left, retries=0)
 
 
-def _compacted_from(session_db: Any, session_id: str) -> tuple[str, ...]:
+def _compacted_from(session_db: Any, session_id: str, persistence: Any = None) -> tuple[str, ...]:
     """The sessions `session_id` carries on from, oldest first, as Hermes's
-    store links them (get_compression_lineage): only compaction carries a
-    session on under a new id; a /branch, a /new and a delegate's run start
-    conversations of their own. Nothing without a store, or with one that
-    cannot be read."""
-    lineage: Any = getattr(session_db, "get_compression_lineage", None)
-    if not session_id or not callable(lineage):
+    store links them: only compaction carries a session on under a new id; a
+    /branch, a /new and a delegate's run start conversations of their own.
+    Read from `persistence`, the store Hermes 0.23.6 and later hands an engine
+    (`lineage.lineage`; the SessionDB it hands beside it no longer reads
+    lineage), or else the SessionDB (`get_compression_lineage`). Nothing
+    without either, or with one that cannot be read."""
+    if not session_id:
         return ()
     try:
+        repo = getattr(persistence, "lineage", None) if persistence is not None else None
+        lineage: Any = (getattr(repo, "lineage", None) if repo is not None
+                        else getattr(session_db, "get_compression_lineage", None))
+        if not callable(lineage):
+            return ()
         ids = [str(i) for i in lineage(session_id) or ()]
     except Exception as e:  # a store another process holds: the session's own results are still found
         logger.info("infino: could not read session %s's compaction lineage: %s", session_id, e)
@@ -489,8 +495,10 @@ class InfinoContextEngine(ContextEngine):
         # The sessions this one carries on from: Hermes moves a session it
         # compacts to a new id, and the earlier results keep the old one.
         self._earlier: tuple[str, ...] = ()
-        # Hermes's session store, as bind_session_state() hands it over.
+        # Hermes's session store, as bind_session_state() hands it over, and
+        # from Hermes 0.23.6 on the store behind it (`persistence`).
         self._session_db: Any = None
+        self._persistence: Any = None
         self._keyword_only = False
         # The session's platform, as Hermes names it on_session_start.
         self._platform = ""
@@ -518,37 +526,51 @@ class InfinoContextEngine(ContextEngine):
             self._compressor = None
 
     def clone_for_agent(self) -> "InfinoContextEngine":
-        """Each agent's own engine; a compressor built for another agent stays
-        with it (it holds that agent's clients)."""
+        """Each agent's own engine. The session stores are shared, not copied
+        (they hold connections and locks); a compressor built for another agent
+        stays with it (it holds that agent's clients)."""
         compressor, self._compressor = self._compressor, None
+        shared = {id(v): v for v in (self._session_db, self._persistence) if v is not None}
         try:
-            return copy.deepcopy(self)
+            return copy.deepcopy(self, shared)
         finally:
             self._compressor = compressor
 
-    def bind_session_state(self, session_db: Any = None, session_id: str = "") -> None:
+    def _bind_compressor(self) -> None:
+        """Hand the fallback compressor, once built, the session as Hermes handed it here."""
+        if self._compressor is None:
+            return
+        extra = {"persistence": self._persistence} if self._persistence is not None else {}
+        with contextlib.suppress(Exception):
+            self._compressor.bind_session_state(session_db=self._session_db, session_id=self._session_id, **extra)
+
+    def bind_session_state(self, session_db: Any = None, session_id: str = "", persistence: Any = None,
+                           **kwargs: Any) -> None:
         """A fresh engine on a resumed session (a new process, a gateway's
         agent built per message) learns from Hermes's store which sessions
         it carries on from."""
         if session_db is not None:
             self._session_db = session_db
+        if persistence is not None:
+            self._persistence = persistence
         if session_id != self._session_id:
-            self._earlier = _compacted_from(self._session_db, session_id)
+            self._earlier = _compacted_from(self._session_db, session_id, self._persistence)
         self._session_id = session_id or ""
-        if self._compressor is not None:
-            with contextlib.suppress(Exception):
-                self._compressor.bind_session_state(session_db=self._session_db, session_id=self._session_id)
+        self._bind_compressor()
 
     def on_session_start(self, session_id: str, **kwargs: Any) -> None:
         if kwargs.get("platform") is not None:
             self._platform = str(kwargs["platform"])
         session_db = kwargs.get("session_db") or self._session_db
+        if kwargs.get("persistence") is not None:
+            self._persistence = kwargs["persistence"]
         old = str(kwargs.get("old_session_id") or "")
         if kwargs.get("boundary_reason") == "compression" and old and old != session_id:
-            earlier = self._earlier if old == self._session_id else _compacted_from(session_db, old)
+            earlier = (self._earlier if old == self._session_id
+                       else _compacted_from(session_db, old, self._persistence))
             self._earlier = (*earlier, old)
         elif session_id != self._session_id:  # /resume, /new, /branch
-            self._earlier = _compacted_from(session_db, session_id)
+            self._earlier = _compacted_from(session_db, session_id, self._persistence)
         self._session_id = session_id or ""
         if self._compressor is not None:
             with contextlib.suppress(Exception):
@@ -614,8 +636,7 @@ class InfinoContextEngine(ContextEngine):
                 base_url=m.get("base_url", ""), api_key=m.get("api_key", ""),
                 config_context_length=m.get("context_length") or self.context_length or None,
                 provider=m.get("provider", ""), api_mode=m.get("api_mode", ""))
-            with contextlib.suppress(Exception):
-                self._compressor.bind_session_state(session_db=self._session_db, session_id=self._session_id)
+            self._bind_compressor()
         return self._compressor.compress(messages, **kwargs)
 
     def _search(self, query: str, session: str, messages: Optional[list[dict[str, Any]]] = None
