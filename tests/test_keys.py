@@ -41,6 +41,18 @@ def test_what_makes_a_profile_one_that_answers_others(home, tmp_path, marks, per
     assert config.answers_others(config.load(tmp_path)) == expected
 
 
+@pytest.mark.parametrize("name", [config.GATEWAY_MARK, config.OTHERS_MARK])
+@pytest.mark.parametrize("unreadable", ["a directory", "not UTF-8"])
+def test_an_unreadable_mark_still_counts_as_answering_others(home, tmp_path, name, unreadable):
+    path = config.state_dir(tmp_path) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if unreadable == "a directory":
+        path.mkdir()
+    else:
+        path.write_bytes(b"\xff\xfe")
+    assert config.answers_others(config.load(tmp_path)) == ["a gateway"]
+
+
 def test_an_account_sign_in_on_a_profile_that_answers_others_mints_a_team_only_key(
         home, platform, tmp_path, terminal, capsys):
     mark(tmp_path, config.GATEWAY_MARK, "telegram")

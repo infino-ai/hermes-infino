@@ -231,6 +231,9 @@ def answers_others(settings: "Settings") -> list[str]:
             text = (state / mark).read_text()
         except FileNotFoundError:
             continue
+        except (OSError, ValueError):
+            # Unreadable (a directory, not UTF-8): the mark is still there.
+            text = ""
         reasons.extend([line.strip() for line in text.splitlines() if line.strip()] or ["a gateway"])
     return list(dict.fromkeys(reasons))
 
