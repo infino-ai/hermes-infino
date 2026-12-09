@@ -31,8 +31,9 @@ set -euo pipefail
 MIN_HERMES="0.22.6"
 TESTED_HERMES="0.23.6"
 MIN_NODE="22.19.0"
-MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.25.0"
-CODE_CONTEXT_PACKAGE="@infino-ai/code-context@0.6.0"
+MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.26.0"
+# The package that cut long text into chunks before the server did.
+OLD_CHUNKER_PACKAGE="@infino-ai/code-context"
 # Disk the install needs: the plugin's Python dependencies (the engine,
 # onnxruntime, pyarrow), the Infino tools, and the embedding model (~90 MB).
 MIN_FREE_MB=1024
@@ -44,7 +45,7 @@ MCP_NAME="infino"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 CLIENT_DIR="$HERMES_HOME/infino-client"
 TOOLS_JS="$CLIENT_DIR/node_modules/@infino-ai/mcp-server/dist/index.js"
-CLIENT_JS="$CLIENT_DIR/node_modules/@infino-ai/code-context/dist/cli.js"
+CLIENT_JS="$CLIENT_DIR/node_modules/@infino-ai/mcp-server/dist/cli.js"
 
 NAME="${INFINO_AUTHOR:-}"
 ASSUME_YES=false
@@ -364,12 +365,19 @@ check_network() {
 }
 
 install_tools() {
-    step "Installing the Infino tools ($MCP_SERVER_PACKAGE, $CODE_CONTEXT_PACKAGE)"
+    step "Installing the Infino tools ($MCP_SERVER_PACKAGE)"
     mkdir -p "$CLIENT_DIR"
     "$NPM" install --prefix "$CLIENT_DIR" --no-audit --no-fund --loglevel=error \
-        "$MCP_SERVER_PACKAGE" "$CODE_CONTEXT_PACKAGE" </dev/null \
+        "$MCP_SERVER_PACKAGE" </dev/null \
         || die "npm could not install the Infino tools; see its output above."
     [ -f "$TOOLS_JS" ] && [ -f "$CLIENT_JS" ] || die "npm finished, but $TOOLS_JS or $CLIENT_JS is missing."
+    # An earlier install kept the chunker in a package of its own, which
+    # nothing reads once INFINO_CLIENT names the server's.
+    if [ -d "$CLIENT_DIR/node_modules/$OLD_CHUNKER_PACKAGE" ]; then
+        "$NPM" uninstall --prefix "$CLIENT_DIR" --no-audit --no-fund --loglevel=error \
+            "$OLD_CHUNKER_PACKAGE" </dev/null \
+            || warn "could not remove $OLD_CHUNKER_PACKAGE from $CLIENT_DIR; it is unused and safe to delete."
+    fi
     ok "Infino tools in $CLIENT_DIR"
 }
 

@@ -10,14 +10,14 @@ You need:
 - Node.js 22.19 or newer (Hermes's installer puts one in `~/.hermes/tools/`), git, and about 1 GB of free disk for the plugin's dependencies, the Infino tools and the embedding model.
 - macOS, Linux, or Windows inside WSL.
 
-**1. Install the Infino tools.** They are two npm packages. The [Infino MCP server](https://github.com/infino-ai/infino-mcp), `@infino-ai/mcp-server`, is the tools the agent searches with. [SuperGrep](https://github.com/infino-ai/supergrep), `@infino-ai/code-context`, cuts long messages into chunks before they go to the cloud; without it they go whole. Both need Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
+**1. Install the Infino tools.** They are one npm package, the [Infino MCP server](https://github.com/infino-ai/infino-mcp), `@infino-ai/mcp-server`. It is the tools the agent searches with, and its `chunk` command cuts long messages into chunks before they go to the cloud; without it they go whole. It needs Node.js 22.19 or newer. Hermes's installer puts one in `~/.hermes/tools/`.
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.25.0 @infino-ai/code-context@0.6.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.26.0
 ```
 
-This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and SuperGrep at `~/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js`.
+This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and its commands, `chunk` among them, at `dist/cli.js` beside it.
 
 **2. Install the plugin.** Hermes installs its Python dependencies and makes it the memory provider.
 
@@ -25,19 +25,21 @@ This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp
 hermes plugins install https://github.com/infino-ai/hermes-infino/tree/main/hermes_infino --enable --yes-deps
 ```
 
-**3. Add the Infino tools**, with the two paths from step 1.
+**3. Add the Infino tools**, with the two paths from step 1: the server, and the commands beside it that cut long messages.
 
 ```bash
 hermes config set mcp_servers.infino.command hermes
 hermes config set mcp_servers.infino.args '["infino", "mcp"]'
 hermes config set mcp_servers.infino.env.INFINO_TOOLS "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js"
-hermes config set mcp_servers.infino.env.INFINO_CLIENT "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js"
+hermes config set mcp_servers.infino.env.INFINO_CLIENT "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/cli.js"
 hermes config set mcp_servers.infino.connect_timeout 120
 ```
 
 Hermes starts the tools inside its own environment, with the Node its installer keeps. To use another Node, set `INFINO_NODE` in the same `env` block.
 
-**Upgrading from 0.5.** The tools used to be SuperGrep's own. Run the `npm install` of step 1 again and set `INFINO_TOOLS` as above; `INFINO_CLIENT` stays as it is. Until `INFINO_TOOLS` is set the tools don't start: `hermes infino status` says why, and so does Hermes's log (`~/.hermes/logs/mcp-stderr.log`). The tools' names changed with the move: see [The Infino tools](tools.md).
+**Upgrading from 0.5.** The tools used to be SuperGrep's own. Run the `npm install` of step 1 again and set `INFINO_TOOLS` and `INFINO_CLIENT` as above. Until `INFINO_TOOLS` is set the tools don't start: `hermes infino status` says why, and so does Hermes's log (`~/.hermes/logs/mcp-stderr.log`). The tools' names changed with the move: see [The Infino tools](tools.md).
+
+**Upgrading an install that has `@infino-ai/code-context`.** Long messages used to be cut by SuperGrep, a second package. That install keeps working as it is. To move it to the one package, run the installer again, or run the `npm install` of step 1, set `INFINO_CLIENT` as above, and remove the old package with `npm uninstall --prefix ~/.hermes/infino-client @infino-ai/code-context`. The chunks are cut the same way by both.
 
 **4. Say who you are.** Teammates read each other's memories, and each memory names its author. The author is the profile's name unless you set one, so on a team where everyone uses the `default` profile, every memory is from "default". Set your name:
 

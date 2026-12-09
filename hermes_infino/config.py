@@ -42,8 +42,8 @@ first.
 - INFINO_TOOLS               the Infino MCP server's `dist/index.js`
                              (@infino-ai/mcp-server), which runs the Infino
                              tools; read by the launcher alone (mcp_launch.py)
-- INFINO_CLIENT              the Infino client's `dist/cli.js` (SuperGrep,
-                             @infino-ai/code-context), whose `chunk` command cuts
+- INFINO_CLIENT              the Infino client's `dist/cli.js` (of
+                             @infino-ai/mcp-server), whose `chunk` command cuts
                              long conversation text into chunks before it goes
                              to the cloud; optional
 - INFINO_TEAM_SKILLS         `off` stops this profile loading the skills its

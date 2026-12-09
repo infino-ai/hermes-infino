@@ -70,7 +70,9 @@ jobs:
           hermes --version
           test -d "$HOME/.hermes/plugins/infino"
           test -f "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js"
-          test -f "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context/dist/cli.js"
+          test -f "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/cli.js"
+          test ! -e "$HOME/.hermes/infino-client/node_modules/@infino-ai/code-context"
+          grep -q '@infino-ai/mcp-server/dist/cli.js' "$HOME/.hermes/config.yaml"
           grep -q 'mcp_servers' "$HOME/.hermes/config.yaml" || hermes config show | grep -q infino
           test "$(grep -c '^INFINO_AUTHOR=' "$HOME/.hermes/.env")" = 1
           hermes infino status
