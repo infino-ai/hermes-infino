@@ -7,8 +7,8 @@ import re
 import pytest
 
 from hermes_infino import client as client_mod, tables
-from hermes_infino.client import (DEFAULT_RETRY_AFTER_S, MAX_RETRIES, MAX_RETRY_WAIT_S, USER_AGENT, InfinoClient,
-                                  InfinoError, exact_databases, key_id_of, request_trial)
+from hermes_infino.client import (BACKOFF_BASE_S, MAX_RETRIES, MAX_RETRY_WAIT_S, USER_AGENT, InfinoClient,
+                                  Console, InfinoError, exact_databases, key_id_of, request_trial)
 
 from .helpers import TEAM_DB, requests_to
 
@@ -35,16 +35,45 @@ def team(platform):
     return c
 
 
+# A Retry-After longer than every backoff wait but within MAX_RETRY_WAIT_S.
+LONG_RETRY_AFTER = "7"
+
+
 @pytest.mark.parametrize("header, wait", [
-    (None, DEFAULT_RETRY_AFTER_S),
-    ("", DEFAULT_RETRY_AFTER_S),
-    ("soon", DEFAULT_RETRY_AFTER_S),
+    (None, 0.0),
+    ("", 0.0),
+    ("soon", 0.0),
     ("2.5", 2.5),
     ("-3", 0.0),
-    ("86400", MAX_RETRY_WAIT_S),
 ])
-def test_retry_after_is_bounded(header, wait):
+def test_retry_after_reads_seconds(header, wait):
     assert client_mod._retry_after(header) == wait
+
+
+@pytest.mark.parametrize("pick, waits", [
+    (max, [min(BACKOFF_BASE_S * 2 ** n, MAX_RETRY_WAIT_S) for n in range(MAX_RETRIES)]),
+    (min, [min(BACKOFF_BASE_S * 2 ** n, MAX_RETRY_WAIT_S) / 2 for n in range(MAX_RETRIES)]),
+])
+def test_the_wait_doubles_with_each_retry_within_its_jitter(monkeypatch, pick, waits):
+    # The jitter's draw at each end of its range: the longest and shortest waits.
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: pick(a, b))
+    assert [client_mod._retry_wait(n, None) for n in range(MAX_RETRIES)] == waits
+    assert waits[-1] <= MAX_RETRY_WAIT_S and waits[1] == 2 * waits[0]
+
+
+def test_the_wait_is_never_shorter_than_retry_after(monkeypatch):
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: a)
+    assert client_mod._retry_wait(0, LONG_RETRY_AFTER) == float(LONG_RETRY_AFTER)
+
+
+def test_a_huge_retry_after_is_capped(monkeypatch):
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: a)
+    assert client_mod._retry_wait(0, "86400") == MAX_RETRY_WAIT_S
+
+
+def test_retries_of_the_same_attempt_are_spread_out():
+    # Jobs refused together must not all come back at the same moment.
+    assert len({client_mod._retry_wait(MAX_RETRIES - 1, "1") for _ in range(20)}) > 1
 
 
 @pytest.mark.parametrize("out, rows", [
@@ -109,6 +138,24 @@ def test_a_busy_table_past_every_retry_raises_409(team, platform, no_sleep):
     assert e.value.status == 409
     assert requests_to(platform, "append") == MAX_RETRIES + 1
     assert platform.rows(TEAM_DB, tables.MEMORY) == []
+
+
+def test_a_rate_limited_request_is_retried_with_growing_waits(team, platform, no_sleep, monkeypatch):
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: b)
+    platform.rate_limited = 3
+    team.append(TEAM_DB, tables.MEMORY, [{"content": "x"}])
+    assert requests_to(platform, "append") == 4
+    assert no_sleep == [BACKOFF_BASE_S, 2 * BACKOFF_BASE_S, 4 * BACKOFF_BASE_S]
+    assert [r["content"] for r in platform.rows(TEAM_DB, tables.MEMORY)] == ["x"]
+
+
+def test_rate_limited_past_every_retry_raises_429(team, platform, no_sleep):
+    platform.rate_limited = MAX_RETRIES + 1
+    with pytest.raises(InfinoError) as e:
+        team.append(TEAM_DB, tables.MEMORY, [{"content": "x"}])
+    assert e.value.status == 429
+    assert requests_to(platform, "append") == MAX_RETRIES + 1
+    assert len(no_sleep) == MAX_RETRIES
 
 
 def test_a_client_with_no_retries_gives_up_at_once(team, platform, no_sleep):
@@ -200,3 +247,15 @@ def test_a_database_pattern_names_exactly_the_databases_given():
     assert pattern == "team\\.a|team\\.a-personal-1f"
     for name, matches in (("team.a", True), ("team.a-personal-1f", True), ("teamxa", False), ("team.a2", False)):
         assert (re.fullmatch(f"(?:{pattern})", name) is not None) is matches
+
+
+def test_a_console_call_that_meets_a_concurrent_change_is_retried_with_backoff(platform, no_sleep, monkeypatch):
+    # The account routes answer 412 when a change raced this one; the call is
+    # made again, with the same backoff as every other retry.
+    monkeypatch.setattr(client_mod.random, "uniform", lambda a, b: b)
+    platform.add_account("dana@example.com", "pw")
+    console = Console(platform.url)
+    console.sign_in("dana@example.com", "pw")
+    platform.console_conflicts = 2
+    assert console.whoami()["email"] == "dana@example.com"
+    assert no_sleep == [BACKOFF_BASE_S, 2 * BACKOFF_BASE_S]
