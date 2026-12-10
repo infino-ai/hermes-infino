@@ -356,10 +356,12 @@ class InfinoClient:
         }
         return _rows(self._request("POST", f"/v1/bm25_search/{_q(database)}", body=body, want_json=True))
 
-    def query_sql(self, database: str, sql: str) -> list[dict]:
-        return _rows(
-            self._request("POST", f"/v1/query_sql/{_q(database)}", body={"query": sql}, want_json=True)
-        )
+    def query_sql(self, database: str, sql: str, rerank: Optional[str] = None, k: int = 0) -> list[dict]:
+        """One SQL statement; `rerank` (the question) has the platform's triage
+        pass grade the statement's rows for it and keep the best `k`, as a
+        search's `rerank` does."""
+        return _rows(self._request("POST", f"/v1/query_sql/{_q(database)}",
+                                   body={"query": sql, **_rerank(rerank, k)}, want_json=True))
 
     # -- transport -----------------------------------------------------------
 

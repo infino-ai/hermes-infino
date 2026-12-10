@@ -173,6 +173,15 @@ def test_a_memory_found_both_ways_ranks_first(store):
     assert hits == sorted(hits, key=lambda h: -h["score"])
 
 
+def test_recall_searches_only_within_its_predicate(store):
+    """A predicate scopes the search before it ranks, both legs: rows outside
+    it never take the places of rows inside it."""
+    store.append(tables.MEMORY, [*[{"content": f"deploy freeze {i}", tables.CHAT: "other"} for i in range(8)],
+                                 {"content": "the deploy freeze is in December"}])
+    hits = store.search_memory("deploy freeze", 2, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('')")
+    assert [h["content"] for h in hits] == ["the deploy freeze is in December"]
+
+
 def test_recall_returns_at_most_k(store):
     store.append(tables.MEMORY, [{"content": f"deploy note {i}"} for i in range(6)])
     assert len(store.search_memory("deploy note", 4, PROJECTION)) == 4

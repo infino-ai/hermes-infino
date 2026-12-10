@@ -60,6 +60,7 @@ class FakePlatform:
         self.rerank_statuses: list[int] = []  # the next reranked searches answer these statuses, in order
         self.rerank_delay_s = 0.0      # a reranked search answers after this long
         self.reranked: list[dict] = []  # each reranked search's body
+        self.sql_searches: list[str] = []  # the database of each statement ranking through a search relation
         self.hybrid_statuses: list[int] = []  # the next hybrid searches of `memory` answer these, in order
         self.hybrid_tables: list[str] = []  # the table of every hybrid search, in order
         self.hybrid_bodies: list[dict] = []  # the body of every hybrid search, in order
@@ -457,6 +458,9 @@ class FakePlatform:
             hits.sort(key=lambda h: -h["score"])
             return 200, {"data": hits[: body["k"]]}, None
         if op == "query_sql":
+            searched = self._searched_sql(db, body)
+            if searched is not None:
+                return searched
             # The statements the plugin runs: a table's rows (the skills load,
             # whose ORDER BY and LIMIT are not applied), and rows or a count
             # where a predicate holds (the mirror's checks, a forget's lookup).
@@ -535,6 +539,41 @@ class FakePlatform:
             return 200, {"state": "succeeded", "request": {"source": {"kind": "prefix", "prefix": "uploads/earlier/"}}}
         record = self.load_records.get((db, table))
         return (200, record) if record is not None else (404, {"error": "no load of this table"})
+
+    def _searched_sql(self, db: str, body: dict):
+        """A statement that ranks through a search relation, as the context
+        engine sends it: the search the relation names, run as its route runs
+        it (graded with the statement's `rerank`), then the statement's WHERE
+        over its rows, best first; None for any other statement."""
+        m = re.match(r"SELECT (.*?) FROM (hybrid_search|bm25_search)\('(\w+)', '(\w+)', '((?:[^']|'')*)'"
+                     r"(?:, '(\w+)', (?:\{\{q:\"(.*?)\"\}\}|'([-0-9.e,]*)'))?, (\d+)\)(?: WHERE (.*?))? ORDER BY .*$",
+                     body["query"], re.S)
+        if m is None:
+            return None
+        columns, op, table, field, terms, vec, text, floats, k, where = m.groups()
+        self.sql_searches.append(db)
+        # The platform refuses a statement naming a column the table lacks.
+        schema = self.schemas.get((db, table))
+        if schema is not None:
+            have = {f["name"] for f in schema} | {"_id", "score"}
+            for c in (c.strip().strip('"') for c in columns.split(",")):
+                if c not in have:
+                    return 400, {"error": f"query error: query: query_sql: Schema error: No field named {c}."}, None
+        terms = terms.replace("''", "'")
+        search = ({"table_name": table, "text_field": field, "text_query": terms, "mode": "or", "vector_field": vec,
+                   **({"vector_text": text} if floats is None else
+                      {"vector_query": [float(x) for x in floats.split(",") if x]})} if op == "hybrid_search"
+                  else {"table_name": table, "field_name": field, "query": terms, "mode": "or"})
+        search["k"] = 1_000_000
+        search["projection"] = [c.strip().strip('"') for c in columns.split(",")]
+        if body.get("rerank") is not None:
+            search["rerank"] = {**body["rerank"], "k": 1_000_000}
+        status, out, headers = self._route(["v1", op, db], {}, search)
+        if status != 200:
+            return status, out, headers
+        rows = out.get("rows", out.get("data", []))
+        rows = self._where(db, table, rows, where) if where else rows
+        return 200, {"data": rows[: int(k)]}, None
 
     def _reranked(self, db: str, op: str, body: dict):
         """A search with `rerank`, as the platform answers it: refused where
