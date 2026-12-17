@@ -272,6 +272,31 @@ def _scrubbed(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
     return _clip(scrub(s[:limit + SCRUB_MARGIN_CHARS]), limit) if s else ""
 
 
+def conversation_cells(m: dict, called: dict[str, dict]) -> dict[str, str]:
+    """What a message's row in `conversations` holds of it: its role, its
+    text (scrubbed, without what recall added), and for a model reply the
+    tools it called with their arguments, a personal call's withheld; for a
+    tool's result, the result, withheld for a personal call. `called` is
+    each tool call's function by its id, which names a result's tool. The
+    context engine reads it to tell a message Infino holds (context.py)."""
+    role = str(m.get("role") or "")
+    tool_name = tool_args = tool_result = ""
+    content = privacy.message_text(m.get("content"))
+    if role == "assistant" and m.get("tool_calls"):
+        calls = [c.get("function") or {} for c in m["tool_calls"]]
+        tool_name = ",".join(str(c.get("name", "")) for c in calls)
+        tool_args = json.dumps([{"name": c.get("name"),
+                                 "arguments": privacy.withhold(str(c.get("name", "")), c.get("arguments"))}
+                                for c in calls], default=str)
+    elif role == "tool":
+        call = called.get(str(m.get("tool_call_id")), {})
+        tool_name = str(m.get("name") or m.get("tool_name") or call.get("name", ""))
+        personal = privacy.is_personal_call(tool_name, call.get("arguments"))
+        tool_result, content = (privacy.WITHHELD if personal else content), ""
+    return {"role": role, "content": _scrubbed(content), "tool_name": tool_name,
+            "tool_args": _scrubbed(tool_args), "tool_result": _scrubbed(tool_result)}
+
+
 def _scope(value: Any) -> Optional[str]:
     """A tool's `scope`: "" when none was given, the scope in its canonical
     spelling, or None when it names neither (a private memory must never land
@@ -1282,29 +1307,13 @@ class InfinoMemoryProvider(MemoryProvider):
 
     def _conversation_row(self, session: str, turn: str, seq: int, m: dict, author: str,
                           called: dict[str, dict]) -> dict:
-        role = str(m.get("role") or "")
-        tool_name = tool_args = tool_result = ""
-        content = privacy.message_text(m.get("content"))
-        if role == "assistant" and m.get("tool_calls"):
-            calls = [c.get("function") or {} for c in m["tool_calls"]]
-            tool_name = ",".join(str(c.get("name", "")) for c in calls)
-            tool_args = json.dumps([{"name": c.get("name"),
-                                     "arguments": privacy.withhold(str(c.get("name", "")), c.get("arguments"))}
-                                    for c in calls], default=str)
-        elif role == "tool":
-            call = called.get(str(m.get("tool_call_id")), {})
-            tool_name = str(m.get("name") or m.get("tool_name") or call.get("name", ""))
-            personal = privacy.is_personal_call(tool_name, call.get("arguments"))
-            tool_result, content = (privacy.WITHHELD if personal else content), ""
+        cells = conversation_cells(m, called)
+        role = cells["role"]
         return {
             "session_id": session,
             "turn_id": turn,
             "seq": seq,
-            "role": role,
-            "content": _scrubbed(content),
-            "tool_name": tool_name,
-            "tool_args": _scrubbed(tool_args),
-            "tool_result": _scrubbed(tool_result),
+            **cells,
             "author": author if role == "user" else "",
             "profile": self._profile,
             "platform": self._platform,

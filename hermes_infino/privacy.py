@@ -15,7 +15,8 @@ asked, and all it answered.
 What a person says in a conversation is the conversation, and is kept as
 said; this covers the memory written from it. What memory recalled for a
 turn is not said by anyone: Hermes keeps a multimodal turn's recall in the
-user message itself, and a message's text leaves it out (`message_text`).
+user message itself, and sends a string turn's at the end of its text; a
+message's text leaves it out (`message_text`).
 
 Personal transcripts. A session's whole conversation and traces are
 personal, and go to the person's own database (or stay on this machine)
@@ -216,12 +217,17 @@ def _recalled(part: dict) -> bool:
 
 
 def message_text(content: Any) -> str:
-    """A message's text: the string, or its text parts joined, without the part
-    Hermes adds to a multimodal turn for its recall: that is what memory -
-    personal memory included - showed the model, not what anyone said."""
+    """A message's text: the string, or its text parts joined, without what
+    Hermes adds to a turn for its recall: that is what memory - personal
+    memory included - showed the model, not what anyone said. A multimodal
+    turn carries it as a part of its own; a string turn sent to the model
+    (its `api_content`) carries it at its end, from the recall's fence on."""
     if isinstance(content, list):
         return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and not _recalled(p))
-    return content if isinstance(content, str) else ""
+    if not isinstance(content, str):
+        return ""
+    fence = content.find(RECALL_FENCE)
+    return content if fence < 0 else content[:fence].rstrip()
 
 
 # -- personal transcripts ---------------------------------------------------------

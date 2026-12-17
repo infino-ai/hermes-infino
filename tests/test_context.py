@@ -20,6 +20,7 @@ from plugins.context_engine import _EngineCollector
 
 import hermes_infino
 from hermes_infino import context, live, privacy, tables
+from hermes_infino.client import InfinoError
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.model_metadata import estimate_messages_tokens_rough
@@ -28,7 +29,7 @@ from hermes_state_registry import acquire, release_or_close
 
 from hermes_infino.context import InfinoContextEngine
 
-from .helpers import PERSONAL_DB, TEAM_DB, local_rows, make_manager
+from .helpers import PERSONAL_DB, TEAM_DB, local_rows, make_manager, wait_for
 
 SESSION = "20261204_221500_abc123"
 RESULT_CHARS = 30_000
@@ -62,6 +63,11 @@ ROW = found_row(9, "export function recordApplied() {}")
 def answer(*rows: dict):
     """A search that answers with `rows`."""
     return lambda query, session: list(rows)
+
+
+def all_held(messages, deadline=None) -> set[int]:
+    """Infino holds every message (InfinoContextEngine._held)."""
+    return set(range(len(messages)))
 
 
 def ask_text(out: list[dict], at: int = 1) -> str:
@@ -278,6 +284,111 @@ def test_a_personal_calls_text_is_not_searched_with():
     assert "cardiologist" not in query and privacy.WITHHELD in query
 
 
+def test_recalled_memory_is_not_searched_with():
+    """Hermes sends a string ask with the turn's recalled memory at its end
+    (its `api_content`), personal memory included: none of it goes into the
+    question that leaves for the team's database."""
+    recalled = ("<memory-context>\n[System note: The following is recalled memory context, NOT new user "
+                "input.]\n\n- Sam sees a cardiologist on Friday\n</memory-context>")
+    messages = request(results=30) + [{"role": "user", "content": f"Where is recordApplied?\n\n{recalled}"}]
+    query = context.step_query(messages)
+    assert query == "Where is recordApplied?"
+    multimodal = request(results=30) + [{"role": "user", "content": [
+        {"type": "text", "text": "What is in this picture?"}, {"type": "text", "text": recalled},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]
+    assert "cardiologist" not in context.step_query(multimodal)
+
+
+def test_a_short_session_goes_whole():
+    """Until the session passes TURN_CHARS, its earlier turns go as Hermes
+    built them: an instruction from its first turn stays in every request."""
+    messages = [{"role": "system", "content": "You fix bugs."},
+                {"role": "user", "content": "Never touch the prod database."},
+                {"role": "assistant", "content": "Understood."},
+                {"role": "user", "content": "Plan the fix."},
+                {"role": "assistant", "content": "PLAN: step1, step2"},
+                {"role": "user", "content": "ok do step 2 now"}]
+    asked = []
+    assert context.select(messages, SESSION, lambda q, s: asked.append(q) or [ROW]) is None
+    assert asked == []
+    assert context.fit(messages, SESSION) == messages
+
+
+def test_an_earlier_turn_goes_only_when_infino_holds_all_of_it():
+    """Each earlier turn is left out whole or not at all: one with a message
+    Infino does not hold goes as Hermes built it, and the request still
+    leaves out the ones it holds."""
+    first = request(results=30)
+    unheld_turn = [{"role": "assistant", "content": "Reviewed."},
+                   {"role": "user", "content": "Also check the loader."},
+                   {"role": "assistant", "content": "The loader is fine."}]
+    messages = first + unheld_turn + [dict(PREVIOUS), {"role": "assistant", "content": "Two bugs."},
+                                      {"role": "user", "content": "Fix them."}]
+    unheld = len(first) + 1  # "Also check the loader." was never written
+    out = context.select(messages, SESSION, answer(ROW), held=lambda: set(range(len(messages))) - {unheld})
+    assert out[0] == messages[0] and out[1:3] == unheld_turn[1:]
+    assert out[3:-1] == messages[len(first) + 3:-1]
+    # Nothing held: nothing is left out, and the request goes as built.
+    assert context.select(messages, SESSION, answer(ROW), held=lambda: set()) is None
+
+
+def test_only_a_refusal_naming_the_vector_leg_makes_the_search_keyword_only(env, platform, monkeypatch):
+    """A 400 about one statement fails that search alone; a 403, or a 400
+    that names the vector leg, means `conversations` has no vectors."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record")])
+    engine = InfinoContextEngine()
+    refusals = [InfinoError(400, "query error: query: query_sql: syntax error at or near LIMIT")]
+    real = context.InfinoClient.query_sql
+
+    def query_sql(self, database, sql, rerank=None, k=0):
+        if "hybrid_search" in sql and refusals:
+            raise refusals.pop(0)
+        return real(self, database, sql, rerank=rerank, k=k)
+
+    monkeypatch.setattr(context.InfinoClient, "query_sql", query_sql)
+    with pytest.raises(InfinoError):
+        engine._search("recordApplied", SESSION)
+    assert not engine._keyword_only
+    assert [r["seq"] for r in engine._search("recordApplied", SESSION)] == [4]  # refused by the table: no vectors
+    assert engine._keyword_only
+    assert context._no_vectors(InfinoError(403, "forbidden"))
+    assert context._no_vectors(InfinoError(400, "Schema error: No field named embedding."))
+    assert not context._no_vectors(InfinoError(400, "query error: bad statement"))
+
+
+def test_infino_holds_what_this_machine_wrote_and_the_cloud_has(env, platform, tmp_path):
+    """A message is held once its row, written as it happened, is in the
+    cloud: one whose row is not there yet (or was never written) is not, and
+    a request leaves out only the ones held."""
+    _, provider = make_manager(tmp_path, session_id=SESSION)
+    messages = request(results=30)
+    live.on_turn_start(session_id=SESSION, turn_id="t1", user_message=messages[1]["content"])
+    for call, result in zip(messages[2::2], messages[3::2]):
+        live.on_reply(session_id=SESSION, turn_id="t1", assistant_message=call)
+        live.on_tool_result(session_id=SESSION, turn_id="t1", tool_name="read_file",
+                            tool_call_id=result["tool_call_id"], result=result["content"])
+    provider._drain()
+    provider.push_now()
+    assert wait_for(lambda: len(platform.rows(TEAM_DB, tables.CONVERSATIONS)) == len(messages) - 1)
+    behind = {f"{i}:" + "x" * RESULT_CHARS for i in range(5)}  # the first five results, not in the cloud yet
+    platform.databases[TEAM_DB][tables.CONVERSATIONS] = [
+        r for r in platform.rows(TEAM_DB, tables.CONVERSATIONS) if r.get("tool_result") not in behind]
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    held = engine._held(messages, time.monotonic() + 5)
+    not_held = {i for i, m in enumerate(messages) if m["role"] == "tool" and m["content"] in behind}
+    assert held == set(range(1, len(messages))) - not_held
+    engine._search = lambda query, session, messages=None, deadline=None: [ROW]
+    out = engine.select_context(messages)
+    assert [left_out(c) for c in tool_contents(out)] == [False] * 5 + [True] * 24 + [False]
+    # A personal call's result is withheld in Infino: Infino does not hold it.
+    personal = [{"role": "assistant", "content": "", "tool_calls": [{"id": "m1", "type": "function", "function": {
+                    "name": "memory", "arguments": '{"action": "add", "target": "user", "content": "Sam"}'}}]},
+                {"role": "tool", "tool_call_id": "m1", "content": "Saved."}]
+    calls = {"m1": personal[0]["tool_calls"][0]["function"]}
+    assert engine._key(personal[0], calls) is None and engine._key(personal[1], calls) is None
+
+
 def test_the_query_has_no_phrase_in_it():
     """A call's JSON arguments are quoted; a quoted part of a query is a phrase,
     which a `tool_result` index without token positions refuses (HTTP 400)."""
@@ -369,6 +480,7 @@ def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypat
     messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
     start = time.monotonic()
     out = engine.select_context(messages)
     elapsed = time.monotonic() - start
@@ -397,6 +509,7 @@ def test_a_personal_session_is_searched_where_its_rows_go(env, platform, how):
                                   "Dr. Lee wrote about the visit.")
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
     out = engine.select_context(messages)
     assert own in ask_text(out, -1) and team not in ask_text(out, -1)
     assert searched(platform) == {PERSONAL_DB}
@@ -413,6 +526,7 @@ def test_a_team_session_is_searched_in_the_teams_database(env, platform):
                               "12 deploys.")  # a job not listed as personal
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
     out = engine.select_context(messages)
     assert team in ask_text(out, -1) and own not in ask_text(out, -1)
     assert searched(platform) == {TEAM_DB}
@@ -433,7 +547,8 @@ def test_hermes_sends_what_the_engine_selects(home):
     agent = MagicMock()
     agent.session_id = SESSION
     agent.context_compressor = engine
-    engine._search = lambda query, session, messages=None: [ROW]
+    engine._search = lambda query, session, messages=None, deadline=None: [ROW]
+    engine._held = all_held
     messages = request(results=30)
     history = copy.deepcopy(messages[1:])
     out = _apply_context_engine_selection(agent, messages, history, messages[1], logger=MagicMock())
@@ -465,14 +580,14 @@ def test_the_engine_is_not_hermess_compressor():
     assert isinstance(engine, ContextEngine) and not isinstance(engine, ContextCompressor)
 
 
-def compacting(rows=(ROW,), context_length: int = 20_000) -> InfinoContextEngine:
-    """An engine whose search answers with `rows`, and whose fallback to
-    Hermes's compressor records what it was handed (`summarized`) and hands
-    it back as it is."""
+def compacting(held=all_held, context_length: int = 20_000) -> InfinoContextEngine:
+    """An engine for which Infino holds what `held` says (every message by
+    default; _held), and whose fallback to Hermes's compressor records what
+    it was handed (`summarized`) and hands it back as it is."""
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=context_length)
     engine.bind_session_state(session_id=SESSION)
-    engine._search = lambda query, session, messages=None: list(rows)
+    engine._held = held
     engine.summarized = []
     engine._summarize = lambda messages, **kwargs: engine.summarized.append(messages) or messages
     return engine
@@ -524,8 +639,7 @@ def screenshot(i: int) -> list[dict]:
 @pytest.mark.parametrize("steps", [
     lambda: request(results=30),
     lambda: request(results=0) + [m for i in range(30) for m in written(i)],
-    lambda: request(results=0) + [m for i in range(30) for m in screenshot(i)],
-], ids=["results", "call arguments", "images"])
+], ids=["results", "call arguments"])
 def test_compaction_brings_the_session_within_the_models_context(steps):
     """A turn larger than a small model's context is brought within the
     engine's share of Hermes's threshold, as Hermes counts it (call arguments
@@ -591,23 +705,68 @@ def test_compaction_within_the_budget_takes_out_only_what_a_request_does():
 
 def test_compaction_without_an_answer_from_infino_falls_back_to_hermess_compressor():
     """Nothing is known to be in Infino (not signed in, the cloud down or
-    slow, a personal session with no personal database), so nothing is left
-    out of the history for it. A session still over the threshold goes to
-    Hermes's own compressor, as it would without this engine: Hermes ends the
-    turn when a compaction frees nothing. One within the threshold stays."""
+    slow, a personal session with no personal database, writes that failed),
+    so nothing is left out of the history for it. A session still over the
+    threshold goes to Hermes's own compressor, as it would without this
+    engine: Hermes ends the turn when a compaction frees nothing. One within
+    the threshold stays."""
     messages = request(results=30)
 
-    def failed(query, session, messages=None):
+    def failed(messages, deadline=None):
         raise TimeoutError("the context search took more than 5.0 s")
 
-    for search in (lambda query, session, messages=None: [], lambda query, session, messages=None: None, failed):
-        engine = compacting()
-        engine._search = search
+    for held in (lambda messages, deadline=None: set(), failed):
+        engine = compacting(held)
         assert engine.compress(messages) == messages
         assert engine.summarized == [messages]
     small = request(results=1, chars=1_000)
-    engine = compacting(rows=())
+    engine = compacting(lambda messages, deadline=None: set())
     assert engine.compress(small) == small and engine.summarized == []
+
+
+def test_compaction_leaves_out_only_what_infino_holds():
+    """A result whose row Infino does not hold (a live write that failed, an
+    upload still behind) stays in the history whole, however old; one Infino
+    holds may go. A step goes whole only when Infino holds all of it."""
+    messages = request(results=30)
+    missing = {3, 5, 7}  # the first three results
+    engine = compacting(lambda m, deadline=None: set(range(len(m))) - missing)
+    out = engine.compress(messages)
+    assert [messages[i] in out for i in sorted(missing)] == [True, True, True]
+    held_results = [m for i, m in enumerate(messages) if m["role"] == "tool" and i not in missing]
+    assert not any(m in out for m in held_results[:-1])  # every other result went, as a line or with its step
+    assert engine.summarized == []
+
+
+def test_a_session_of_one_unwritten_turn_goes_to_hermess_compressor():
+    """Infino holds nothing of a turn none of whose rows were written (a
+    scheduled run, whose provider writes none): nothing of it is left out."""
+    messages = request(results=30)
+    engine = compacting(lambda m, deadline=None: {i for i, x in enumerate(m) if x["role"] == "system"})
+    assert engine.compress(messages) == messages and engine.summarized == [messages]
+
+
+def test_images_are_never_left_out():
+    """Infino keeps a message's text: a result with an image keeps the image
+    when its text is left out, and a step with one is never left out whole.
+    When images are what fill the session, Hermes's compressor takes it."""
+    messages = request(results=0) + [m for i in range(30) for m in screenshot(i)]
+    engine = compacting()
+    out = engine.compress(messages)
+    assert out == messages and engine.summarized == [messages]
+    shots = request(results=0) + [m for i in range(3) for m in screenshot(i)]
+    shots[3]["content"][0]["text"] = "The page. " + "x" * 10_000
+    out = context.fit(shots, SESSION, 0)
+    assert out[3]["content"][0]["text"].startswith(context.ELIDED_MARK)
+    assert out[3]["content"][1:] == shots[3]["content"][1:]
+    # An earlier turn with an image stays whole; the one before it, without, goes.
+    image_turn = [{"role": "user", "content": [{"type": "text", "text": "Look at this."},
+                                               {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]},
+                  {"role": "assistant", "content": "A login page."}]
+    later = (request(results=30) + [{"role": "assistant", "content": "Reviewed."}] + image_turn
+             + [dict(PREVIOUS), {"role": "assistant", "content": "Two bugs."}, {"role": "user", "content": "Fix them."}])
+    out = context.select(later, SESSION, answer(ROW))
+    assert out[1:3] == image_turn and out[3] == PREVIOUS
 
 
 def test_a_gateways_one_long_turn_falls_back_to_hermess_compressor():
@@ -628,7 +787,7 @@ def test_the_fallback_is_hermess_compressor_for_the_sessions_model(monkeypatch):
     engine = InfinoContextEngine()
     engine.update_model(model="test-model", context_length=20_000, base_url="http://models.test/v1")
     engine.bind_session_state(session_id=SESSION)
-    engine._search = lambda query, session, messages=None: None
+    engine._held = lambda messages, deadline=None: set()
     messages = request(results=30)
     assert engine.compress(messages, focus_topic="the loader") == messages[:2]
     assert engine.compress(messages) == messages[:2]
