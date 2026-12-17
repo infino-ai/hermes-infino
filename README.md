@@ -37,7 +37,7 @@ hermes infino login
 
 `login` asks whether to log in with an existing Infino account or create a new one, then shows what it will upload and asks before it sends anything.
 
-With an existing account, give your email and password. `login` makes an API key for this machine, named `hermes-<host>`, that can read and write the team database and your personal database and create their tables, and nothing else. To use more than one computer, run `hermes infino login` on each.
+With an existing account, give your email and password. `login` makes an API key for this machine, named `hermes-<host>`, that can read and write the team database and your personal database and create their tables, and nothing else. On a profile that answers other people, such as a shared gateway, the key reaches the team database alone. To use more than one computer, run `hermes infino login` on each.
 
 ```bash
 hermes infino status      # signed in or not, and how far behind the cloud is

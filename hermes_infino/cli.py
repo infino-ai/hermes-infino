@@ -283,6 +283,9 @@ def _status(args) -> int:
     field("signed in", f"{settings.url} / {settings.team_database}"
           + (f" (personal: {settings.personal_database})" if settings.personal_database else "")
           + f", from the {settings.source}")
+    reach = config.personal_reach(settings)
+    if reach:
+        field("key", f"reaches too much: {reach}")
     search = _cloud_memory_search(settings)
     field("memory search", search, indent=3)
     marks = b.mirror.marks()
@@ -559,9 +562,19 @@ def _mint(console: Console, team: str, personal: Optional[str]) -> Optional[str]
 
 # -- login --------------------------------------------------------------------
 
-def _personal_destination(personal: Optional[str]) -> str:
+def _answers_others(reasons: list[str]) -> str:
+    """Why this profile counts as answering others, in a sentence."""
+    return (f"This profile answers people other than you ({', '.join(reasons)}), and its agent can read any key "
+            "kept on this machine.")
+
+
+def _personal_destination(personal: Optional[str], others: Optional[list[str]] = None) -> str:
     """Where what is personal goes, in the upload notice's words: `personal`
-    is the database named, "" for the person's own, None for none."""
+    is the database named, "" for the person's own, None for none; `others`,
+    why the profile answers others, which keeps it from having one."""
+    if personal is None and others:
+        return (f"nowhere: it stays on this machine, since this profile answers people other than you "
+                f"({', '.join(others)}) and its key reaches the team database alone")
     if personal is None:
         return "nowhere: it stays on this machine (--no-personal-database)"
     if personal:
@@ -648,6 +661,10 @@ def _local_counts() -> dict:
 
 def _signed_in_already(current: config.Settings) -> int:
     say(f"Already signed in: {current.url} / {current.team_database}, from the {current.source}.")
+    reach = config.personal_reach(current)
+    if reach:
+        say(f"infino: {reach}", err=True)
+        return 1
     if _key_from_sign_in(current):
         say("`hermes infino status` shows how far behind the cloud is, `hermes infino rotate` replaces the key, "
             "and `hermes infino logout` signs out.")
@@ -712,6 +729,16 @@ def _login(args) -> int:
     outside = config.overrides(team_database=database)
     named = outside.get(config.PERSONAL_DB_ENV, ("",))[0]
     personal = None if args.no_personal_database else (args.personal_database or named or "")
+    # A profile that answers others holds a key to the team database alone:
+    # its agent works for whoever writes to it, and can read any key here.
+    others = config.answers_others(current)
+    if others and (args.personal_database or named):
+        say(f"infino: {_answers_others(others)} So a key it holds must reach no personal database, and "
+            f"{'--personal-database' if args.personal_database else config.PERSONAL_DB_ENV} cannot name one. Keep "
+            f"your personal memory on a profile only you talk to. {NOTHING_SENT}", err=True)
+        return 1
+    if others:
+        personal = None
     overridden = _overridden(outside, {config.KEY_ENV: api_key, config.URL_ENV: url, config.TEAM_DB_ENV: database,
                                        config.PERSONAL_DB_ENV: personal}, current.mcp_server)
     if overridden:
@@ -722,7 +749,7 @@ def _login(args) -> int:
             f"would go into the team's tables. Name another, or leave it out and one is made. {NOTHING_SENT}",
             err=True)
         return 1
-    say(_upload_notice(url, database, _local_counts(), method == "new", _personal_destination(personal)))
+    say(_upload_notice(url, database, _local_counts(), method == "new", _personal_destination(personal, others)))
     if not (method == "key" and args.yes):
         if not _at_terminal():
             say("There is no terminal to ask on, so nothing was created or sent. Run `hermes infino login` "
@@ -738,6 +765,12 @@ def _login(args) -> int:
     if method == "key":
         client = InfinoClient(api_key, url)
         reachable = client.list_databases()  # the key works before anything is stored
+        beyond = sorted(set(reachable) - {database})
+        if others and beyond:
+            say(f"infino: {_answers_others(others)} This key also reaches {', '.join(repr(d) for d in beyond)}, "
+                f"which its agent could then read with it. Make a key in the Infino console that reaches "
+                f"'{database}' alone, and sign in with that. {NOTHING_SENT}", err=True)
+            return 1
         client.ensure_database(database)
         if personal == "":
             # The personal database this key signed in with last time, when it

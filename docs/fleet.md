@@ -6,8 +6,10 @@ A team shares one team database. Every person and every bot has **its own key**,
 
 | Who | Their key | Capabilities | Databases it reaches |
 | --- | --- | --- | --- |
-| A person, on each of their machines | `hermes-<host>`, made by `hermes infino login` | `read`, `write`, `manage` | The team database, and their own personal database |
+| A person, on each of their machines | `hermes-<host>`, made by `hermes infino login` | `read`, `write`, `manage` | The team database, and their own personal database; the team database alone on a profile that answers other people |
 | A bot or shared gateway profile | One per bot, made by an admin in the [console](https://platform.infino.ws/keys) | `read`, `write` | The team database only |
+
+An agent can read any key kept on its machine. So on a profile that answers people other than its owner, such as a shared gateway profile, `hermes infino login` makes a key that reaches the team database alone, and refuses a key that reaches any other database (see [Account](account.md#on-a-profile-that-answers-other-people)).
 
 A bot keeps no personal database, so its key needs no `manage` once the team's tables exist. They exist once anyone has synced to the team database; until then, give the first key that syncs `manage` too, or sign in once yourself first.
 
