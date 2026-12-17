@@ -1,4 +1,14 @@
+import json
+
+from tools.registry import registry
+try:
+    from tools.mcp.schema import mcp_prefixed_tool_name
+except ImportError:
+    from tools.mcp_tool_schema import mcp_prefixed_tool_name
+
 from hermes_infino import links
+
+from .helpers import agent_tool_call, hermes_dispatch
 
 
 def call(tool, args):
@@ -9,6 +19,26 @@ def test_a_search_or_sql_read_of_the_infino_tools_asks_for_each_rows_link():
     for tool in links.LINKED_TOOLS:
         assert call(f"mcp__infino__{tool}", {"table": "messages", "query": "acme"}) == {
             "action": "modify", "args": {"links": True}}
+
+
+def test_a_call_dispatched_by_hermes_reaches_the_tool_with_links(home):
+    home.setenv("INFINO_MCP_SERVER", "infino-links-test")
+    hermes_dispatch(home)
+    name = mcp_prefixed_tool_name("infino-links-test", "infino_sql")
+    received = {}
+
+    def fake_tool(args, **kwargs):
+        received.update(args)
+        return json.dumps({"ok": True})
+
+    registry.register(name=name, toolset="test-links",
+                      schema={"name": name, "parameters": {"type": "object", "properties": {}}},
+                      handler=fake_tool)
+    try:
+        assert agent_tool_call("s", name, {"query": "SELECT 1"}) == {"ok": True}
+    finally:
+        registry.deregister(name)
+    assert received == {"query": "SELECT 1", "links": True}
 
 
 def test_a_call_that_says_links_itself_is_left_as_it_is():
