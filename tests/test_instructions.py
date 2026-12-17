@@ -72,8 +72,11 @@ def test_in_both_modes_the_note_says_what_the_columns_hold_and_how_a_session_is_
 def test_signed_in_the_note_says_which_tables_have_vectors_for_this_install():
     off, on = instructions.note(False), instructions.note(False, embed_transcripts=True)
     for note in (off, on):
-        assert "memory, memory_history and skills have vectors where the account has embeddings" in note
-        assert "Only a table with vectors is searched by meaning" in note
+        assert "of this plugin's tables, memory, memory_history and skills have vectors where the account has" in note
+        # A team's own table beside the plugin's is never said to be without vectors.
+        assert "Any other table of the database" in note and "infino_describe_table shows a vector column" in note
+        assert "Only a table with vectors" not in note
+        assert "A table with vectors is searched by meaning" in note
         assert "On this machine" not in note
     assert "conversations and traces have none (INFINO_EMBED_TRANSCRIPTS is off)" in off
     assert "conversations and traces have them too if they were made with INFINO_EMBED_TRANSCRIPTS on" in on

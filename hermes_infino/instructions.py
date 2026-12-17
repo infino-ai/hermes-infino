@@ -37,8 +37,10 @@ HEADING = "## Infino tools"
 # plugin lays out its own.
 #
 # - Which tables have vectors. On this machine only `memory`, through the
-#   vectors beside it (local.VECTORS); in the cloud, the tables made with an
-#   embedding column (tables.ensure_all). On any other table a hybrid search
+#   vectors beside it (local.VECTORS); in the cloud, the plugin's tables made
+#   with an embedding column (tables.ensure_all), and any other table of the
+#   team database that has one, as its description shows: the note names no
+#   other table as without vectors. On any other table a hybrid search
 #   ranks by keyword alone and says so in its result, so the model is told
 #   where a search by meaning is one.
 # - What the two text columns of conversations hold, and that a search or
@@ -59,9 +61,10 @@ LOCAL_VECTORS_NOTE = (
     "(infino_hybrid_search or infino_semantic_search)."
 )
 CLOUD_VECTORS_NOTE = (
-    "Signed in: memory, memory_history and skills have vectors where the account has embeddings; {transcripts}. "
-    "Only a table with vectors is searched by meaning (infino_hybrid_search or infino_semantic_search, naming the "
-    "table)."
+    "Signed in: of this plugin's tables, memory, memory_history and skills have vectors where the account has "
+    "embeddings; {transcripts}. Any other table of the database, such as a team's own mail, tickets or documents, "
+    "has them where infino_describe_table shows a vector column. A table with vectors is searched by meaning "
+    "(infino_hybrid_search or infino_semantic_search, naming the table)."
 )
 TRANSCRIPTS_EMBEDDED = ("conversations and traces have them too if they were made with INFINO_EMBED_TRANSCRIPTS on, "
                         "as it is now")
