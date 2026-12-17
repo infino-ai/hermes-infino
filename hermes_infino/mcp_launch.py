@@ -61,13 +61,10 @@ from pathlib import Path
 # reaches the team database only (INFINO_MCP_SCOPE), not every database the
 # key may see, so never the personal one. Not signed in, it is pointed at the
 # team tables' folder, and the personal folder beside it is not in its reach.
-# Every row a search or SQL read returns comes with its own link where the
-# table has one (INFINO_MCP_LINKS), so the agent cites each row it answers
-# from as a link the reader opens.
 PRIMARY_TABLE = "conversations"
 PRIMARY_COLUMN = "content"
 LOCAL_ENV = {"INFINO_MCP_TABLE": PRIMARY_TABLE, "INFINO_MCP_TEXT_COLUMN": PRIMARY_COLUMN,
-             "INFINO_MCP_READ_ONLY": "1", "INFINO_MCP_LINKS": "1"}
+             "INFINO_MCP_READ_ONLY": "1"}
 CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
 # The setting naming the server's `dist/index.js`, and the one that named the
 # tools' server before it (now the chunker alone, chunks.py).
