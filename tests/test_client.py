@@ -259,3 +259,12 @@ def test_a_console_call_that_meets_a_concurrent_change_is_retried_with_backoff(p
     platform.console_conflicts = 2
     assert console.whoami()["email"] == "dana@example.com"
     assert no_sleep == [BACKOFF_BASE_S, 2 * BACKOFF_BASE_S]
+
+
+def test_a_request_with_no_answer_names_the_request(platform):
+    # A request that was sent and never answered says which one it was, so the
+    # slow route can be found in the platform's logs.
+    platform.rerank_delay_s = 1.0
+    c = InfinoClient("k", platform.url, timeout=0.2, retries=0)
+    with pytest.raises(TimeoutError, match=re.escape(f"did not answer POST /v1/query_sql/{TEAM_DB} within 0.2 s")):
+        c.query_sql(TEAM_DB, "SELECT 1", rerank="which one")

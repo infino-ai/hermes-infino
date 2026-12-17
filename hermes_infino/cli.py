@@ -192,8 +192,8 @@ def infino_command(args: argparse.Namespace) -> int:
         say(f"infino: {e}", err=True)
     except urllib.error.URLError as e:
         say(f"infino: could not reach the platform: {e.reason}", err=True)
-    except TimeoutError:
-        say("infino: the platform did not answer in time", err=True)
+    except TimeoutError as e:  # the request with no answer, or the wait that ran out, by name
+        say(f"infino: {e or 'the platform did not answer in time'}", err=True)
     except (ConnectionError, HTTPException) as e:  # a connection dropped before any answer
         say(f"infino: could not reach the platform: {e}", err=True)
     except JSONDecodeError:  # a proxy's page, say
