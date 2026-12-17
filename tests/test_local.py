@@ -182,6 +182,17 @@ def test_recall_searches_only_within_its_predicate(store):
     assert [h["content"] for h in hits] == ["the deploy freeze is in December"]
 
 
+def test_the_vector_leg_ranks_only_within_the_predicate(store):
+    """A memory found by meaning alone is recalled within the predicate
+    however many nearer vectors rows outside it hold."""
+    embed.use(synonym_embed)
+    store.append(tables.MEMORY, [*[{"content": "automobile", tables.CHAT: "other"} for _ in range(24)],
+                                 {"content": "the automobile is parked downstairs"}])
+    hits = store.search_memory("car", 1, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('')")
+    assert [h["content"] for h in hits] == ["the automobile is parked downstairs"]
+    assert store.search_memory("car", 1, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('nobody')") == []
+
+
 def test_recall_returns_at_most_k(store):
     store.append(tables.MEMORY, [{"content": f"deploy note {i}"} for i in range(6)])
     assert len(store.search_memory("deploy note", 4, PROJECTION)) == 4

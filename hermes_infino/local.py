@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import infino
+import numpy as np
 import pyarrow as pa
 
 from . import config, embed, tables
@@ -310,8 +311,10 @@ class LocalStore:
         carries no vectors or while the model is not ready. The keyword
         search is one statement whose WHERE scopes it before it ranks; the
         vectors are in a table of their own, so their nearest rows are kept
-        only where `memory` holds them within `where`. `score` is the fused
-        score (or the BM25 score), higher better."""
+        only where `memory` holds them within `where`, and when rows outside
+        it may have taken the places of rows within it, the rows within it
+        are ranked by their vectors alone (_nearest_within). `score` is the
+        fused score (or the BM25 score), higher better."""
         db = self._connect()
         cols = [c for c in projection if c != "score"]
         select = ", ".join(f'"{c}"' for c in dict.fromkeys(cols + [tables.ROW_ID])) + ", score"
@@ -323,11 +326,18 @@ class LocalStore:
         model = embed.ready()
         if model is None or not self.has_vectors():
             return keyword[:k]
+        depth = k * FUSION_DEPTH
         try:
             [vector] = model([query])
-            nearest = [r for r in db.open_table(VECTORS).vector_search(
-                tables.EMBEDDING_COLUMN, vector, k * FUSION_DEPTH, None, None, None, [tables.ROW_ID, "score"]
-            ).to_pylist() if r["score"] <= MAX_VECTOR_DISTANCE]
+            found = db.open_table(VECTORS).vector_search(
+                tables.EMBEDDING_COLUMN, vector, depth, None, None, None, [tables.ROW_ID, "score"]).to_pylist()
+            nearest = [r for r in found if r["score"] <= MAX_VECTOR_DISTANCE]
+            if where and len(nearest) == depth:
+                # Every place went to a row near enough: rows outside `where`
+                # may hold places a row within it would have had.
+                inside = self._within(db, [r[tables.ROW_ID] for r in nearest], where)
+                if len(inside) < depth:
+                    nearest = self._nearest_within(vector, where, depth)
         except Exception as e:  # the keyword hits still answer
             logger.info("infino: vector recall failed, keyword only: %s", e)
             return keyword[:k]
@@ -346,6 +356,32 @@ class LocalStore:
                 fused[r[tables.ROW_ID]] = fused.get(r[tables.ROW_ID], 0.0) + 1.0 / (RRF_K + rank + 1)
         best = sorted(fused, key=lambda i: -fused[i])[:k]
         return [{**rows[i], "score": fused[i]} for i in best]
+
+    def _within(self, db, row_ids: list[str], where: str) -> set[str]:
+        """Which of `row_ids` are memories within `where`."""
+        if not row_ids:
+            return set()
+        listed = ", ".join(tables.sql_string(i) for i in row_ids)
+        return {r[tables.ROW_ID] for r in db.query_sql(
+            f"SELECT {tables.ROW_ID} FROM {tables.MEMORY} WHERE {tables.ROW_ID} IN ({listed}) AND ({where})"
+        ).to_pylist()}
+
+    def _nearest_within(self, vector: list[float], where: str, n: int) -> list[dict]:
+        """The `n` memories within `where` nearest `vector` (cosine distance,
+        as the vector index measures it), up to MAX_VECTOR_DISTANCE: every
+        vector of a memory within `where`, ranked here."""
+        found = self.query_sql(
+            f'SELECT "{tables.ROW_ID}", "{tables.EMBEDDING_COLUMN}" FROM {VECTORS} WHERE "{tables.ROW_ID}" IN '
+            f'(SELECT "{tables.ROW_ID}" FROM {tables.MEMORY} WHERE {where})')
+        if not found:
+            return []
+        matrix = np.asarray([r[tables.EMBEDDING_COLUMN] for r in found], dtype=np.float32)
+        q = np.asarray(vector, dtype=np.float32)
+        norms = np.linalg.norm(matrix, axis=1) * (np.linalg.norm(q) or 1.0)
+        distance = 1.0 - (matrix @ q) / np.where(norms == 0, 1.0, norms)
+        order = np.argsort(distance, kind="stable")[:n]
+        return [{tables.ROW_ID: found[i][tables.ROW_ID], "score": float(distance[i])}
+                for i in order if distance[i] <= MAX_VECTOR_DISTANCE]
 
     def keyword_search(self, table: str, column: str, query: str, k: int, projection: list[str], db=None) -> list[dict]:
         """The `k` best rows of `table` for `query` by BM25 over `column`,
