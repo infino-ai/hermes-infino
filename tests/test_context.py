@@ -733,6 +733,67 @@ def test_compaction_leaves_the_earlier_turns_in_infino_with_a_line():
     assert tables.session_sql(tables.sql_string(SESSION)) in ask_text(out)
 
 
+def test_the_ask_that_carries_the_left_out_line_is_left_out_next_time(env, monkeypatch):
+    """The line on a kept ask says where earlier turns went; it is not part
+    of what was said. The next compaction finds the ask's row again, so its
+    turn goes too instead of staying whole in every later request."""
+    messages = running_turn()
+    first = compacting(context_length=200_000).compress(messages)
+    assert first[1]["role"] == "user" and ask_text(first).startswith("What did you find?")
+    assert context.LEFT_OUT_MARK in ask_text(first)
+
+    following = [{"role": "user", "content": "Next task."}]
+    for i in range(30):
+        call = f"next_{i}"
+        following += [{"role": "assistant", "content": "", "tool_calls": [
+                          {"id": call, "type": "function",
+                           "function": {"name": "read_file", "arguments": f'{{"path": "src/next{i}.ts"}}'}}]},
+                      {"role": "tool", "tool_call_id": call, "content": f"next{i}:" + "y" * RESULT_CHARS}]
+    compacted = first + following
+
+    # The rows the live hooks wrote for the asks and replies before the first
+    # compaction, all in the cloud.
+    engine = InfinoContextEngine()
+    engine.update_model(model="test-model", context_length=200_000)
+    engine.bind_session_state(session_id=SESSION)
+    calls = {str(c.get("id")): c.get("function") or {} for m in compacted
+             for c in (m.get("tool_calls") or ()) if isinstance(c, dict)}
+    engine._local_rows = {}
+    for i, m in enumerate(messages):
+        key = engine._key(m, calls)
+        if key:
+            engine._local_rows.setdefault(key, set()).add(f"r{i}")
+    engine._in_cloud = {r for rows in engine._local_rows.values() for r in rows}
+    monkeypatch.setattr(engine, "_read_local", lambda *args: None)
+
+    out = engine.compress(compacted)
+    assert not any("Two bugs in the loader." in context._text(m.get("content")) for m in out)
+    assert not any("What did you find?" in context._text(m.get("content")) for m in out)
+    assert any("Next task." in context._text(m.get("content")) for m in out)
+
+
+def test_the_left_out_line_is_not_part_of_the_asks_row():
+    """fit() appends its line to the ask, as a text part when the ask has
+    non-text parts: _key reads the ask as it was said, once or twice noted,
+    and leaves a message that merely ends in brackets alone."""
+    engine = InfinoContextEngine()
+    note = f"[3 {context.LEFT_OUT_MARK}; {context._where(SESSION)}.]"
+    asks = [
+        {"role": "user", "content": "What did you find?"},
+        {"role": "user", "content": [{"type": "text", "text": "Look at this."},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]},
+    ]
+    for ask in asks:
+        once = context._with_text(ask, note)
+        twice = context._with_text(once, note)
+        assert context._without_left_out(once) == ask
+        assert context._without_left_out(twice) == ask
+        assert engine._key(once, {}) == engine._key(ask, {})
+        assert engine._key(twice, {}) == engine._key(ask, {})
+    own = {"role": "user", "content": "Do not strip this.\n\n[not a note]"}
+    assert context._without_left_out(own) is own
+
+
 def written(i: int) -> list[dict]:
     """A step whose call carries the cost: a file written, answered with a short line."""
     return [{"role": "assistant", "content": "", "tool_calls": [

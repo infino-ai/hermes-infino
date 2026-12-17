@@ -309,6 +309,39 @@ def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:
     return {**message, "content": f"{_text(content)}\n\n{text}"}
 
 
+def _is_left_out(text: str) -> bool:
+    """Whether `text` is the line fit() appends to a kept ask to say where
+    the earlier messages are."""
+    return text.startswith("[") and LEFT_OUT_MARK in text and text.endswith(".]")
+
+
+def _left_out_at(text: str) -> int:
+    """Where the last left-out line appended to `text` starts, or -1."""
+    at = text.rfind("\n\n[")
+    while at >= 0:
+        if _is_left_out(text[at + 2:]):
+            return at
+        at = text.rfind("\n\n[", 0, at)
+    return -1
+
+
+def _without_left_out(message: dict[str, Any]) -> dict[str, Any]:
+    """`message` as it was written to Infino, without the line fit() appends
+    to a kept ask (kept for the agent, not part of what was said), so its row
+    is found again after a compaction."""
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = list(content)
+        while parts and isinstance(parts[-1], dict) and _is_left_out(str(parts[-1].get("text") or "")):
+            parts.pop()
+        return message if len(parts) == len(content) else {**message, "content": parts}
+    text = _text(content)
+    stripped = text
+    while (at := _left_out_at(stripped)) >= 0:
+        stripped = stripped[:at]
+    return message if stripped == text else {**message, "content": stripped}
+
+
 def _not_text(message: dict[str, Any]) -> list[Any]:
     """The parts of a message that are not text (an image): Infino keeps a
     message's text alone."""
@@ -838,7 +871,9 @@ class InfinoContextEngine(ContextEngine):
 
     def _key(self, m: dict[str, Any], calls: dict[str, dict]) -> Optional[str]:
         """A message's row as a key (cells_key); "" when no row is written for
-        it, None when its row does not hold all of it (withheld, or cut)."""
+        it, None when its row does not hold all of it (withheld, or cut). The
+        line fit() leaves on a kept ask is not in the row."""
+        m = _without_left_out(m)
         call = calls.get(str(m.get("tool_call_id"))) if m.get("role") == "tool" else None
         raw = hashlib.sha256(json.dumps([m.get("role"), m.get("content"), m.get("tool_calls"), m.get("name"),
                                          m.get("tool_name"), call], default=str).encode()).hexdigest()
