@@ -438,8 +438,8 @@ def test_infino_holds_what_this_machine_wrote_and_the_cloud_has(env, platform, t
     assert engine._key(personal[0], calls) is None and engine._key(personal[1], calls) is None
 
 
-def test_identical_messages_are_held_one_for_each_row_infino_has(env, platform, monkeypatch):
-    """Three identical tool results and two rows in the cloud: two are held.
+def test_identical_messages_are_held_only_when_every_row_infino_has(env, platform, monkeypatch):
+    """Three identical tool results and two rows in the cloud: none is held.
     One row must not vouch for every message whose text it has."""
     engine = InfinoContextEngine()
     engine.bind_session_state(session_id=SESSION)
@@ -453,11 +453,37 @@ def test_identical_messages_are_held_one_for_each_row_infino_has(env, platform, 
     monkeypatch.setattr(engine, "_cloud_rows",
                         lambda s, database, row_ids, deadline: set(row_ids) & {"r1", "r2"})
     engine._local_rows = {key: {"r1", "r2", "r3"}}
-    assert engine._held(messages, time.monotonic() + 5) == {1, 2}
+    assert engine._held(messages, time.monotonic() + 5) == set()
     # All three rows there: all three messages are held.
     engine._in_cloud = set()
     monkeypatch.setattr(engine, "_cloud_rows", lambda s, database, row_ids, deadline: set(row_ids))
     assert engine._held(messages, time.monotonic() + 5) == {1, 2, 3}
+
+
+def test_an_identical_row_compacted_out_does_not_vouch_for_a_refused_one(env, platform, monkeypatch):
+    """An earlier identical result is in the cloud and this copy's row was
+    refused. The earlier row must not hold this copy: Infino has no copy of
+    its text. The earlier message is no longer in the request (compacted
+    out), so counting cloud rows alone would still mark this copy held."""
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    calls = {f"c{i}": {"name": "read_file", "arguments": "{}"} for i in range(2)}
+    messages = [{"role": "system", "content": "You review pull requests."}] + [
+        {"role": "tool", "tool_call_id": f"c{i}", "name": "read_file", "content": "same output"}
+        for i in range(2)]
+    key = engine._key(messages[1], calls)
+    assert key and engine._key(messages[2], calls) == key
+    monkeypatch.setattr(engine, "_read_local", lambda *args: None)
+    # r1 is the earlier, compacted-out message's row; r3 is this copy's row,
+    # refused. r2, the other copy in the request, is in the cloud.
+    engine._local_rows = {key: {"r1", "r2", "r3"}}
+    monkeypatch.setattr(engine, "_cloud_rows",
+                        lambda s, database, row_ids, deadline: set(row_ids) & {"r1", "r2"})
+    assert engine._held(messages, time.monotonic() + 5) == set()
+    # Every row there: both copies in the request are held.
+    engine._in_cloud = set()
+    monkeypatch.setattr(engine, "_cloud_rows", lambda s, database, row_ids, deadline: set(row_ids))
+    assert engine._held(messages, time.monotonic() + 5) == {1, 2}
 
 
 def test_the_query_has_no_phrase_in_it():

@@ -807,13 +807,14 @@ class InfinoContextEngine(ContextEngine):
         ask = {r for key in wanted for r in self._local_rows[key]} - self._in_cloud
         if ask:
             self._in_cloud |= self._cloud_rows(s, database, ask, deadline)
-        # One row holds one message: of identical messages, only as many are
-        # held as the cloud has rows for them. Three copies of a result with
-        # two rows in the cloud leave the third out of the held set, even
-        # though the same text is there.
+        # Identical messages share a key, and a row of it may be one an earlier
+        # compaction already took out of this request. Counting the cloud's
+        # rows would let that row vouch for a copy whose own write was
+        # refused, leaving Infino with no copy of its text: hold a key's
+        # messages only when the cloud has every local row for it.
         for key, positions in wanted.items():
-            rows = self._local_rows[key] & self._in_cloud
-            held.update(positions[:len(rows)])
+            if self._local_rows[key] <= self._in_cloud:
+                held.update(positions)
         return held
 
     def _key(self, m: dict[str, Any], calls: dict[str, dict]) -> Optional[str]:
