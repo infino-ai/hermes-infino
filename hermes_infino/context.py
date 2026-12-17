@@ -26,7 +26,9 @@ what the agent is working on and leaves the rest in Infino:
   search returns for the current step: one SQL statement, a `hybrid_search`
   relation over `conversations` filtered to this session, its rows graded by
   the platform's triage pass (the statement's `rerank`), best first, up to
-  CONTEXT_CHARS, leaving out what the request already carries.
+  CONTEXT_CHARS, leaving out what the request already carries. On a
+  deployment whose engine cannot run that statement, the old search routes
+  answer the same query (filtered here after a deeper answer);
 
 Only what Infino holds is left out, so the agent can read it back with
 `infino_sql`: a message this machine wrote to `conversations` whose row has
@@ -116,6 +118,9 @@ QUERY_CHARS = 2_000
 # scrubbed whole: a secret that straddles the cut goes with what follows.
 SCRUB_MARGIN_CHARS = 4_096
 SEARCH_K = 50
+# The old search routes cannot filter to the session before their top k, so
+# the fallback asks this many and the caller filters what comes back.
+ROUTE_K = 3 * SEARCH_K
 # The columns the keyword search reads when `conversations` has no vectors:
 # what a tool returned, and what was said.
 KEYWORD_COLUMNS = ("tool_result", "content")
@@ -768,7 +773,7 @@ class InfinoContextEngine(ContextEngine):
         sessions = (session, *self._earlier)
         deadline = deadline if deadline is not None else time.monotonic() + SEARCH_TIMEOUT_S
         rows = self._ranked(s, place[0], query, sessions, rank=True, deadline=deadline)
-        return [r for r in rows if r.get("session_id") in sessions]
+        return [r for r in rows if r.get("session_id") in sessions][:SEARCH_K]
 
     def _held(self, messages: list[dict[str, Any]], deadline: float) -> set[int]:
         """The positions of the messages of `messages` Infino holds, so the
@@ -867,14 +872,30 @@ class InfinoContextEngine(ContextEngine):
                 database, f"SELECT {tables.ROW_ID} FROM {tables.CONVERSATIONS} WHERE {tables.ROW_ID} IN ({listed})"))
         return found
 
+    def _route_rows(self, client: InfinoClient, database: str, query: str, column: str, vector: bool,
+                    question: Optional[str]) -> list[dict]:
+        """The search through the route that predates query_sql, for a
+        deployment whose engine cannot run a search relation in a statement.
+        It cannot filter to the session in the statement, so it asks for
+        ROUTE_K rows and `_search` filters them."""
+        if vector:
+            return client.hybrid_search(database, tables.CONVERSATIONS, query, text_field=column,
+                                        vector_field=tables.EMBEDDING_COLUMN, k=ROUTE_K,
+                                        projection=FOUND_COLUMNS, rerank=question)
+        return client.bm25_search(database, tables.CONVERSATIONS, query, field=column, k=ROUTE_K,
+                                  projection=FOUND_COLUMNS, rerank=question)
+
     def _ranked(self, s: config.Settings, database: str, query: str, sessions: tuple[str, ...], rank: bool,
                 deadline: float) -> list[dict]:
         question = query if rank else None
         try:
             if not self._keyword_only:
                 try:
-                    return _client(s, deadline).query_sql(
-                        database, search_sql(query, sessions, vector=True), rerank=question, k=SEARCH_K)
+                    client = _client(s, deadline)
+                    return client.query_sql_or_route(
+                        database, search_sql(query, sessions, vector=True), rerank=question, k=SEARCH_K,
+                        route=lambda: self._route_rows(_client(s, deadline), database, query, "tool_result", True,
+                                                       question))
                 except InfinoError as e:
                     if rank and rerank_unavailable(e):
                         raise
@@ -882,8 +903,14 @@ class InfinoContextEngine(ContextEngine):
                         raise
                     self._keyword_only = True  # conversations without an embedding column
             # By keyword, what a tool returned and what was said, best first.
-            rows = [r for column in KEYWORD_COLUMNS for r in _client(s, deadline).query_sql(
-                database, search_sql(query, sessions, vector=False, column=column), rerank=question, k=SEARCH_K)]
+            rows = []
+            for column in KEYWORD_COLUMNS:
+                client = _client(s, deadline)
+                rows += client.query_sql_or_route(
+                    database, search_sql(query, sessions, vector=False, column=column),
+                    rerank=question, k=SEARCH_K,
+                    route=lambda column=column: self._route_rows(
+                        _client(s, deadline), database, query, column, False, question))
             return sorted(rows, key=lambda r: -float(r.get("score") or 0))[:SEARCH_K]
         except InfinoError as e:
             if rank and rerank_unavailable(e):  # a deployment without the triage pass: the plain search

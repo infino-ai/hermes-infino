@@ -338,14 +338,22 @@ def test_only_a_refusal_naming_the_vector_leg_makes_the_search_keyword_only(env,
     keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record")])
     engine = InfinoContextEngine()
     refusals = [InfinoError(400, "query error: query: query_sql: syntax error at or near LIMIT")]
+    route_refusals = [InfinoError(400, "route error: this search failed")]
     real = context.InfinoClient.query_sql
+    real_route = context.InfinoClient.hybrid_search
 
     def query_sql(self, database, sql, rerank=None, k=0):
         if "hybrid_search" in sql and refusals:
             raise refusals.pop(0)
         return real(self, database, sql, rerank=rerank, k=k)
 
+    def hybrid_search(self, database, table, text, **kwargs):
+        if route_refusals:
+            raise route_refusals.pop(0)
+        return real_route(self, database, table, text, **kwargs)
+
     monkeypatch.setattr(context.InfinoClient, "query_sql", query_sql)
+    monkeypatch.setattr(context.InfinoClient, "hybrid_search", hybrid_search)
     with pytest.raises(InfinoError):
         engine._search("recordApplied", SESSION)
     assert not engine._keyword_only
@@ -354,6 +362,47 @@ def test_only_a_refusal_naming_the_vector_leg_makes_the_search_keyword_only(env,
     assert context._no_vectors(InfinoError(403, "forbidden"))
     assert context._no_vectors(InfinoError(400, "Schema error: No field named embedding."))
     assert not context._no_vectors(InfinoError(400, "query error: bad statement"))
+
+
+@pytest.mark.parametrize("triage", [True, False], ids=["reranked", "plain"])
+def test_an_old_platform_searches_through_the_search_routes(env, platform, triage):
+    """A deployment whose engine has no search relation in query_sql still
+    answers the context search through /v1/hybrid_search, filtered to the
+    session after the deeper answer comes back."""
+    platform.databases.setdefault(TEAM_DB, {})[tables.CONVERSATIONS] = [
+        found_row(4, "recordApplied writes the record"),
+        found_row(6, "recordApplied in another session", session="another-session"),
+    ]
+    platform.schemas[(TEAM_DB, tables.CONVERSATIONS)] = tables.CONVERSATIONS_SCHEMA
+    platform.rerank_supported = triage
+    platform.query_sql_unavailable = True
+    rows = InfinoContextEngine()._search("recordApplied", SESSION)
+    assert rows is not None
+    assert [r["seq"] for r in rows] == [4]
+    assert platform.hybrid_bodies[-1]["table_name"] == tables.CONVERSATIONS
+    # The request path uses it too: the held check is a plain statement the
+    # old engine still answers, and only the search relation is unavailable.
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
+    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    out = engine.select_context(messages)
+    assert out is not None and "recordApplied writes the record" in ask_text(out, -1)
+
+
+def test_an_old_keyword_only_platform_uses_the_keyword_routes(env, platform):
+    """Without vectors or query_sql, both what tools returned and what was
+    said come back through /v1/bm25_search."""
+    keyword_conversations(platform, TEAM_DB, [
+        found_row(4, "recordApplied writes the record"),
+        found_row(5, "PLAN: fix recordApplied first", role="assistant"),
+    ])
+    platform.query_sql_unavailable = True
+    engine = InfinoContextEngine()
+    rows = engine._search("recordApplied", SESSION)
+    assert rows is not None
+    assert sorted(r["seq"] for r in rows) == [4, 5]
+    assert engine._keyword_only
 
 
 def test_infino_holds_what_this_machine_wrote_and_the_cloud_has(env, platform, tmp_path):

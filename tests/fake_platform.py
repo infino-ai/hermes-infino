@@ -61,6 +61,10 @@ class FakePlatform:
         self.rerank_delay_s = 0.0      # a reranked search answers after this long
         self.reranked: list[dict] = []  # each reranked search's body
         self.sql_searches: list[str] = []  # the database of each statement ranking through a search relation
+        # An engine older than search relations in query_sql: every statement
+        # ranking through one answers 400, while plain statements and the
+        # search routes keep answering as they did.
+        self.query_sql_unavailable = False
         self.hybrid_statuses: list[int] = []  # the next hybrid searches of `memory` answer these, in order
         self.hybrid_tables: list[str] = []  # the table of every hybrid search, in order
         self.hybrid_bodies: list[dict] = []  # the body of every hybrid search, in order
@@ -440,6 +444,12 @@ class FakePlatform:
             schema = self.schemas.get((db, body["table_name"]), [])
             if op == "hybrid_search" and not any(f["name"] == body["vector_field"] for f in schema):
                 return 400, {"error": f"no column {body['vector_field']}"}, None
+            # The platform refuses a projection naming a column the table
+            # lacks, as it does a statement's.
+            have = {f["name"] for f in schema} | {"_id", "score"}
+            for column in body.get("projection") or ():
+                if column not in have:
+                    return 400, {"error": f"query error: query: Schema error: No field named {column}."}, None
             if op == "hybrid_search":
                 [field] = [f for f in schema if f["name"] == body["vector_field"]]
                 if "vector_text" in body and field["type"] != "embedding":
@@ -550,6 +560,8 @@ class FakePlatform:
                      body["query"], re.S)
         if m is None:
             return None
+        if self.query_sql_unavailable:
+            return 400, {"error": "query_sql: this engine has no search relation in a statement"}, None
         columns, op, table, field, terms, vec, text, floats, k, where = m.groups()
         self.sql_searches.append(db)
         # The platform refuses a statement naming a column the table lacks.

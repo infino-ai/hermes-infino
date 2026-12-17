@@ -137,6 +137,26 @@ def test_a_lasting_refusal_turns_that_table_keyword_only(team_local, cloud, plat
     assert platform.hybrid_tables.count(tables.MEMORY) == before  # memory is not asked hybrid again
 
 
+@pytest.mark.parametrize("vectors", [True, False], ids=["hybrid", "keyword only"])
+def test_an_old_platform_answers_recall_through_the_search_routes(team_local, cloud, platform, vectors):
+    """A deployment whose engine has no search relation in query_sql still
+    answers recall through /v1/hybrid_search, or /v1/bm25_search for a table
+    without vectors."""
+    cloud.append(TEAM_DB, tables.MEMORY, [{"row_id": "a", "content": "deploy freeze"}])
+    if not vectors:
+        platform.schemas[(TEAM_DB, tables.MEMORY)] = tables.keyword_only(tables.MEMORY_SCHEMA)
+    platform.query_sql_unavailable = True
+    r = Recaller([cloud_source(team_local)], cloud)
+    block, n = r.recall("deploy freeze")
+    assert n == 1 and "deploy freeze" in block
+    assert platform.sql_searches == []  # every statement was refused; the routes answered
+    if vectors:
+        assert any(b["table_name"] == tables.MEMORY for b in platform.hybrid_bodies)
+        assert (TEAM_DB, tables.MEMORY) not in r._keyword_only
+    else:
+        assert (TEAM_DB, tables.MEMORY) in r._keyword_only
+
+
 def test_an_unexpected_cloud_error_falls_back_to_this_machine(team_local, cloud, platform):
     team_local.append(tables.MEMORY, [{"content": "deploy freeze kept here"}])
     platform.hybrid_statuses = [500]

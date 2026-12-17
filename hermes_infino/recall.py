@@ -65,6 +65,9 @@ PERSONAL = "personal"
 # Rows recalled per source, and the character budget the block is packed into.
 RECALL_K = 8
 RECALL_MAX_CHARS = 4_000
+# The old search routes cannot apply a chat's predicate before their top k,
+# so the fallback asks this many times deeper and the caller filters.
+CHAT_FILTER_DEPTH = 3
 # Seconds one cloud request of a recall may take.
 RECALL_TIMEOUT_S = 5.0
 # Seconds all of a recall's cloud searches get together: under Hermes's 8 s
@@ -215,7 +218,9 @@ class Recaller:
                      table: str = tables.MEMORY, where: str = "") -> list[dict]:
         """The rows of `table` (current memories, or their history) in
         `database` for `query` within `where` (visible_sql), best first, as
-        one statement whose WHERE scopes the search before it ranks. With `rerank`, graded for the
+        one statement whose WHERE scopes the search before it ranks. On a
+        deployment that cannot run that statement, the old search route
+        answers deeper and `_from` keeps the chat's rows. With `rerank`, graded for the
         question by the platform's triage pass and returned in its order;
         RerankUnavailable when the deployment cannot grade. Both tables are
         searched hybrid; on a deployment that refuses the vector leg (it
@@ -224,6 +229,7 @@ class Recaller:
         the question embedded here, and by keyword while the local model is
         not loaded yet."""
         assert self._cloud is not None
+        cloud = self._cloud
         question = query if rerank else None
         projection = HISTORY_PROJECTION if table == tables.HISTORY else PROJECTION
         here = self._embeds_here(database, table)
@@ -234,12 +240,28 @@ class Recaller:
                 embed.load_in_background()
             else:
                 vector = model([query])[0]
+
+        def route(vector_field: Optional[str]) -> list[dict]:
+            # The old route cannot apply `where` before its top k: ask deeper
+            # and let _from keep what the chat may see.
+            depth = k * CHAT_FILTER_DEPTH if where else k
+            if vector_field is None:
+                return cloud.bm25_search(
+                    database, table, query, field=tables.MEMORY_TEXT_COLUMN, k=depth,
+                    projection=projection, rerank=question)
+            return cloud.hybrid_search(
+                database, table, query, text_field=tables.MEMORY_TEXT_COLUMN,
+                vector_field=vector_field, k=depth, projection=projection, rerank=question, vector=vector)
+
         if (database, table) not in self._keyword_only and (vector is not None or not here):
             try:
-                return self._cloud.query_sql(database, search_sql(
-                    table, query, k, projection, where,
-                    vector_field=tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN, vector=vector),
-                    rerank=question, k=k)
+                return self._cloud.query_sql_or_route(
+                    database, search_sql(
+                        table, query, k, projection, where,
+                        vector_field=tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN,
+                        vector=vector),
+                    rerank=question, k=k,
+                    route=lambda: route(tables.LOCAL_EMBEDDING_COLUMN if here else tables.EMBEDDING_COLUMN))
             except InfinoError as e:
                 if rerank and rerank_unavailable(e):
                     raise RerankUnavailable(str(e)) from e
@@ -256,8 +278,9 @@ class Recaller:
                 if e.status == 403 or (e.status == 400 and any(w in e.message.lower() for w in NO_VECTOR_WORDS)):
                     self._keyword_only.add((database, table))
         try:
-            return self._cloud.query_sql(database, search_sql(table, query, k, projection, where),
-                                         rerank=question, k=k)
+            return self._cloud.query_sql_or_route(
+                database, search_sql(table, query, k, projection, where),
+                rerank=question, k=k, route=lambda: route(None))
         except InfinoError as e:
             if rerank and rerank_unavailable(e):
                 raise RerankUnavailable(str(e)) from e
