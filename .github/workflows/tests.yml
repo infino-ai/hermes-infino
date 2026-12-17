@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # The Hermes releases the README says the plugin is tested on.
-        hermes: [v0.22.6, v0.22.7, v0.23.0, v0.23.6]
+        hermes: [v0.22.6, v0.22.7, v0.23.0, v0.23.6, v1.0.6]
     steps:
       - name: Check out the plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,7 +70,7 @@ jobs:
           PYTHONPATH="$PWD:$GITHUB_WORKSPACE/hermes${PYTHONPATH:+:$PYTHONPATH}" python -m pytest tests
 
   latest:
-    # The newest Hermes release (its newest v0.x.y tag), daily and on demand.
+    # The newest Hermes release (its newest vX.Y.Z tag), daily and on demand.
     name: pytest (newest Hermes release)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -80,8 +80,8 @@ jobs:
         id: newest
         run: |
           set -euo pipefail
-          tag="$(git ls-remote --tags https://github.com/NousResearch/hermes-agent 'v0.*' \
-            | awk '{print $2}' | sed 's|refs/tags/||; s|\^{}||' | grep -E '^v0\.[0-9]+\.[0-9]+$' \
+          tag="$(git ls-remote --tags https://github.com/NousResearch/hermes-agent 'v*' \
+            | awk '{print $2}' | sed 's|refs/tags/||; s|\^{}||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
             | sort -u -V | tail -n 1)"
           test -n "$tag"
           echo "Newest Hermes release: $tag"

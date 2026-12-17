@@ -94,6 +94,25 @@ def note(local: bool, embed_transcripts: bool = False) -> str:
     return f"{vectors} {TABLES_NOTE}"
 
 
+def _live_connections() -> dict:
+    """Hermes's live MCP connections, by key.
+
+    Up to 0.23 its MCP client module keeps them as `_servers`. From 1.0 the
+    name the plugin imports (`tools.mcp_tool`, kept by Hermes's compat map)
+    is the connection module, which keeps them in the client's runtime store,
+    `_store.servers`. A client with neither is one this plugin does not know:
+    said loudly, since without the connection the model gets no instructions."""
+    servers = getattr(_mcp_tool, "_servers", None)
+    if servers is None:
+        servers = getattr(getattr(_mcp_tool, "_store", None), "servers", None)
+    if servers is None:
+        logger.warning("infino: Hermes's MCP client (%s) keeps its connections in neither `_servers` nor "
+                       "`_store.servers`; the Infino tools' instructions cannot be read for the system prompt",
+                       getattr(_mcp_tool, "__name__", _mcp_tool))
+        return {}
+    return servers
+
+
 def _connection(server_name: str):
     """Hermes's live connection to the named server, or None.
 
@@ -101,7 +120,7 @@ def _connection(server_name: str):
     (scope, name), not by name, so the key comes from Hermes's own resolver.
     When that misses (a prompt built outside the scope), the one connection
     of that name is used; with several, one per profile, none is guessed."""
-    servers = getattr(_mcp_tool, "_servers", {})
+    servers = _live_connections()
     key = server_name
     if _mcp_scope is not None:
         try:

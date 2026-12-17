@@ -120,3 +120,28 @@ def test_the_resolvers_key_wins(monkeypatch):
     monkeypatch.setattr(instructions, "_mcp_tool", SimpleNamespace(_servers=table))
     monkeypatch.setattr(instructions, "_mcp_scope", SimpleNamespace(_resolve_server_key=lambda n: ("profile-b", n)))
     assert instructions.server_instructions("infino") == "Profile B's."
+
+
+def test_hermes_1_keeps_connections_in_the_clients_runtime_store(monkeypatch):
+    """From Hermes 1.0, tools.mcp_tool is the connection module: no `_servers`,
+    the live connections in `_store.servers`, read when asked."""
+    store = SimpleNamespace(servers={})
+    monkeypatch.setattr(instructions, "_mcp_tool", SimpleNamespace(_store=store))
+    monkeypatch.setattr(instructions, "_mcp_scope", None)
+    assert instructions.server_instructions("infino") == ""
+    store.servers["infino"] = connection("Begin with ask.")
+    assert instructions.server_instructions("infino") == "Begin with ask."
+
+
+def test_the_installed_hermes_exposes_its_live_connections():
+    """Against the Hermes this suite runs on: the module the plugin reads its
+    connections from has them where _live_connections looks, so a Hermes that
+    moves them again fails here, not silently in a user's system prompt."""
+    if instructions._mcp_tool is None:
+        pytest.skip("no Hermes on the path")
+    module = instructions._mcp_tool
+    servers = getattr(module, "_servers", None)
+    if servers is None:
+        servers = getattr(getattr(module, "_store", None), "servers", None)
+    assert isinstance(servers, dict), f"{module.__name__} has neither _servers nor _store.servers"
+    assert instructions._live_connections() is servers
