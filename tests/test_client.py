@@ -267,4 +267,4 @@ def test_a_request_with_no_answer_names_the_request(platform):
     platform.rerank_delay_s = 1.0
     c = InfinoClient("k", platform.url, timeout=0.2, retries=0)
     with pytest.raises(TimeoutError, match=re.escape(f"did not answer POST /v1/bm25_search/{TEAM_DB} within 0.2 s")):
-        c.bm25_search(TEAM_DB, tables.MEMORY, "which one", field="content", k=3, rerank="which one")
+        c.bm25_search(TEAM_DB, tables.MEMORY, "which one", field="content", k=8, rerank="which one")
