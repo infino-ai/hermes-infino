@@ -43,8 +43,9 @@ HEADING = "## Infino tools"
 #   other table as without vectors. On any other table a hybrid search
 #   ranks by keyword alone and says so in its result, so the model is told
 #   where a search by meaning is one.
-# - What the two text columns of conversations hold, and that a search or
-#   count names the one it means: the server picks a column by its name.
+# - What the two text columns of conversations hold. The launcher sets the
+#   one a search or count reads when a call names none (mcp_launch.PRIMARY_COLUMN);
+#   in the other tables the server picks it, by the table's card or its name.
 # - What a search hit carries: the searched column and _id, unless the call
 #   names `columns`, so the model is told which to name for a message's context.
 # - How conversations and traces join (session_id, turn_id), which the
@@ -72,8 +73,8 @@ TRANSCRIPTS_KEYWORD_ONLY = "conversations and traces have none (INFINO_EMBED_TRA
 TABLES_NOTE = (
     "On a table without vectors infino_hybrid_search ranks by keyword alone, and its result says so (`ranking`).\n"
     "In conversations, `content` is what a person or the agent said and `tool_result` what a tool returned. "
-    "infino_find looks in both. A keyword search or count of conversations names its column: `content` for what was "
-    "said, \"tool_result\" for tool output. The other tables' text columns: `content` in memory and memory_history, "
+    "infino_find looks in both. A keyword search or count of conversations reads `content` unless it names column "
+    "\"tool_result\", for tool output. The other tables' text columns: `content` in memory and memory_history, "
     "`name` (the model or the tool) and `result` in traces, `description` and `content` in skills; name the one "
     "you mean.\n"
     "A search returns the column it searched and _id alone unless it names `columns`: in conversations add "

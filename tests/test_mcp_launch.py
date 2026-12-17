@@ -72,7 +72,10 @@ def test_local_mode_starts_the_server_on_this_machines_database(started, tmp_pat
     # The server takes no arguments: everything it is told is in its environment.
     assert started["argv"] == [NODE, SERVER_JS]
     # The team tables' folder alone, never the personal one beside it, and no tool that writes.
+    # A search or count of conversations that names no column reads what was said.
     assert server_settings(started["env"]) == {"INFINO_MCP_URI": str(tmp_path / "infino" / "db"),
+                                               "INFINO_MCP_TABLE": "conversations",
+                                               "INFINO_MCP_TEXT_COLUMN": "content",
                                                "INFINO_MCP_READ_ONLY": "1"}
     assert started["env"]["INFINO_MCP_URI"] != str(local.LocalStore.under(config.state_dir(tmp_path),
                                                                          local.PERSONAL_DB_DIR).path)
@@ -90,6 +93,8 @@ def test_signed_in_through_the_environment_starts_it_on_the_cloud(started, home,
     assert started["argv"] == [NODE, SERVER_JS]
     # The tools reach the team database only, and none of them writes.
     assert server_settings(started["env"]) == {"INFINO_MCP_URI": f"{platform.url}/{TEAM_DB}",
+                                               "INFINO_MCP_TABLE": "conversations",
+                                               "INFINO_MCP_TEXT_COLUMN": "content",
                                                "INFINO_MCP_SCOPE": "database", "INFINO_MCP_READ_ONLY": "1"}
     # The key is in the environment, never on the command line.
     assert started["env"]["INFINO_API_KEY"] == "the-key" and "the-key" not in " ".join(started["argv"])
@@ -105,10 +110,14 @@ def test_the_environment_cannot_widen_what_the_server_reaches(started, home, pla
     home.setenv("INFINO_MCP_URI", f"{platform.url}/someone-elses")
     home.setenv("INFINO_MCP_SCOPE", "account")
     home.setenv("INFINO_MCP_READ_ONLY", "0")
+    home.setenv("INFINO_MCP_TABLE", "memory")
+    home.setenv("INFINO_MCP_TEXT_COLUMN", "tool_result")
     home.setenv("INFINO_MCP_ASK", "1")
     mcp_launch.launch(config, local)
     env = started["env"]
-    assert env["INFINO_MCP_READ_ONLY"] == "1"
+    assert env["INFINO_MCP_READ_ONLY"] == "1" and env["INFINO_MCP_TABLE"] == mcp_launch.PRIMARY_TABLE
+    # Nor the column a count reads: the note in the prompt says it is `content`.
+    assert env["INFINO_MCP_TEXT_COLUMN"] == mcp_launch.PRIMARY_COLUMN == "content"
     assert env["INFINO_MCP_URI"] == (f"{platform.url}/{TEAM_DB}" if signed_in else str(tmp_path / "infino" / "db"))
     assert env.get("INFINO_MCP_SCOPE") == ("database" if signed_in else "account")
     assert env["INFINO_MCP_ASK"] == "1"
@@ -239,11 +248,14 @@ def test_the_env_block_may_set_how_the_model_is_kept(started, home, tmp_path):
 
 
 @pytest.mark.parametrize("signed_in", [False, True])
-def test_no_table_is_fixed_so_the_instructions_cover_every_table(started, platform, tmp_path, signed_in):
-    """The team database may hold the team's own data beside the plugin's
-    tables: with no fixed table the server writes its instructions for all of
-    them, not from conversations alone."""
+def test_conversations_is_the_default_but_other_tables_stay_reachable(started, platform, tmp_path, signed_in):
+    """A search or count of conversations that names no column reads what was
+    said. The fixed default is not the `table` scope: a call may still name
+    any other table of the database, whose own column choice is unchanged."""
     if signed_in:
         sign_in(tmp_path, platform)
     mcp_launch.launch(config, local)
-    assert "INFINO_MCP_TABLE" not in started["env"] and "INFINO_MCP_TEXT_COLUMN" not in started["env"]
+    env = started["env"]
+    assert env["INFINO_MCP_TABLE"] == mcp_launch.PRIMARY_TABLE == "conversations"
+    assert env["INFINO_MCP_TEXT_COLUMN"] == mcp_launch.PRIMARY_COLUMN == "content"
+    assert env.get("INFINO_MCP_SCOPE") != "table"
