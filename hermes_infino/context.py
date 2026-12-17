@@ -105,6 +105,11 @@ MIN_ELIDE_CHARS = 2_000
 # 10,000 tokens). It goes at the end of the request, after everything the
 # provider's prompt cache holds.
 CONTEXT_CHARS = 40_000
+# A found row is already in the request when a kept message's whole text is
+# its text, or when it is one chunk of a kept message. A chunk is a piece of
+# a long message (chunks.py); a short row's text is only carried when a whole
+# kept message is that text, not when its characters occur in one.
+MIN_CHUNK_CHARS = 1_000
 # compress() brings the saved history within this share of Hermes's
 # compaction threshold, so the next steps do not compact it again at once.
 FIT_TO_THRESHOLD = 0.5
@@ -211,10 +216,24 @@ def row_text(row: dict) -> str:
     return f"[message {seq}{part}: {role}]\n{text}"
 
 
-def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS, carried: str = "") -> str:
+def _already_carried(row: dict, own: str, whole: list[str]) -> bool:
+    """Whether the request already carries `own`, a found row's text: a kept
+    message's whole text is it, or it is one chunk of a kept message. A short
+    row is only carried whole: its characters occurring in a kept message are
+    not the row."""
+    if not own:
+        return False
+    chunk = row.get(tables.CHUNK)
+    piece = len(own) >= MIN_CHUNK_CHARS or (chunk not in (None, "") and int(chunk) > 0)
+    return any(own == text or (piece and own in text) for text in whole)
+
+
+def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS,
+                  carried: Iterable[str] = ()) -> str:
     """What Infino returned, as the request carries it: its rows best first,
-    each once, while they fit in `budget` characters, leaving out a row
-    whose text is in `carried` (the request's own text) already."""
+    each once, while they fit in `budget` characters, leaving out a row the
+    request already carries (`carried`: its own messages' whole texts)."""
+    whole = [carried] if isinstance(carried, str) else [text for text in carried if text]
     parts = [f"{CONTEXT_MARK}Everything else said and done earlier in this session is in Infino too; "
              f"{_where(session)}.]"]
     room, seen = budget - len(parts[0]), set()
@@ -224,7 +243,7 @@ def context_block(rows: list[dict], session: str, budget: int = CONTEXT_CHARS, c
             continue
         seen.add(key)
         own = str(r.get("tool_result") or r.get("content") or "")
-        if own and own in carried:
+        if _already_carried(r, own, whole):
             continue
         text = row_text(r)
         if len(text) + 2 <= room:
@@ -452,7 +471,7 @@ def select(messages: list[dict[str, Any]], session: str = "", search: Optional[S
     if not rows:
         return None
     kept = _kept(messages, session, plan)
-    block = context_block(rows, session, carried="\n".join(_text(m.get("content")) for m in kept))
+    block = context_block(rows, session, carried=[_text(m.get("content")) for m in kept])
     if kept[-1].get("role") == "user":
         return [*kept[:-1], _with_text(kept[-1], block)]
     return [*kept, {"role": "user", "content": block}]

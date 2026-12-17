@@ -50,8 +50,9 @@ def request(results: int, chars: int = RESULT_CHARS) -> list[dict]:
     return messages
 
 
-def found_row(seq: int, text: str, session: str = SESSION, chunk: int = 0, role: str = "tool") -> dict:
-    """A `conversations` row as the search returns it."""
+def found_row(seq: int, text: str, session: str = SESSION, chunk: int | None = None, role: str = "tool") -> dict:
+    """A `conversations` row as the search returns it: a message kept whole has
+    no `chunk`; a long one's rows are numbered from 0 (chunks.expand)."""
     tool = role == "tool"
     return {"session_id": session, "seq": seq, "chunk": chunk, "role": role, "content": "" if tool else text,
             "tool_name": "read_file" if tool else "", "tool_args": "", "tool_result": text if tool else ""}
@@ -147,8 +148,26 @@ def test_what_infino_returned_goes_best_first_each_once_within_the_budget():
 
 
 def test_what_the_request_carries_already_is_not_carried_twice():
-    block = context.context_block([found_row(4, "carried"), found_row(5, "new")], SESSION, carried="x carried y")
+    block = context.context_block([found_row(4, "carried"), found_row(5, "new")], SESSION,
+                                  carried=["x carried y", "carried"])
     assert "\nnew" in block and "\ncarried" not in block
+
+
+def test_a_short_result_is_left_out_only_when_the_request_carries_it_whole():
+    """A short result is not dropped because its characters occur in a kept
+    message; a chunk of a kept result is, since the request carries that
+    result whole."""
+    messages = request(results=30)
+    kept = "look: ok 1\n" + "x" * RESULT_CHARS
+    messages[-1]["content"] = kept
+    first, later = kept[:4_000], kept[200:3_000]
+    out = context.select(messages, SESSION, answer(
+        found_row(4, "ok"), found_row(5, "1"),
+        found_row(59, first, chunk=0), found_row(59, later, chunk=1)))
+    last = ask_text(out, -1)
+    assert "[message 4: what read_file returned]\nok" in last
+    assert "[message 5: what read_file returned]\n1" in last
+    assert first not in last and later not in last
 
 
 def test_an_assistant_rows_calls_go_with_its_text():
