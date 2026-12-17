@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_infino import instructions, live, mcp_launch, tables
+from hermes_infino import instructions, live, tables
 
 
 def connection(text):
@@ -53,7 +53,7 @@ def test_in_both_modes_the_note_says_what_the_columns_hold_and_how_a_session_is_
     # What each text column of conversations holds, and which one a search or count reads (the launcher sets it).
     assert "`content` is what a person or the agent said and `tool_result` what a tool returned" in note
     assert "infino_find looks in both" in note
-    assert f"reads `{mcp_launch.PRIMARY_COLUMN}` unless it names column \"tool_result\"" in note
+    assert "A keyword search or count of conversations names its column" in note
     # The other tables' text columns, where the server picks the one a call reads.
     assert "`name` (the model or the tool) and `result` in traces" in note
     assert "`description` and `content` in skills" in note
