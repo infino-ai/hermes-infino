@@ -6,7 +6,7 @@
 
 You need:
 
-- Hermes 0.22.6 or newer, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7, 0.23.0 and 0.23.6, and every day against the newest Hermes release.
+- Hermes 0.22.6 or newer, installed with its installer: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`. The plugin is tested on Hermes 0.22.6, 0.22.7, 0.23.0, 0.23.6, 1.0.0 and 1.0.6, and every day against the newest Hermes release.
 - Node.js 22.19 or newer (Hermes's installer puts one in `~/.hermes/tools/`), git, and about 1 GB of free disk for the plugin's dependencies, the Infino tools and the embedding model.
 - macOS, Linux, or Windows inside WSL.
 
