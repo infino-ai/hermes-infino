@@ -790,7 +790,7 @@ class InfinoContextEngine(ContextEngine):
         calls = {str(c.get("id")): c.get("function") or {}
                  for m in messages for c in (m.get("tool_calls") or ()) if isinstance(c, dict)}
         held: set[int] = set()
-        wanted: dict[int, set[str]] = {}
+        wanted: dict[str, list[int]] = {}
         for i, m in enumerate(messages):
             if m.get("role") not in ("user", "assistant", "tool"):
                 continue
@@ -798,11 +798,17 @@ class InfinoContextEngine(ContextEngine):
             if key == "":
                 held.add(i)  # no row is written for it: nothing of it is lost
             elif key is not None and key in self._local_rows:
-                wanted[i] = self._local_rows[key]
-        ask = {r for ids in wanted.values() for r in ids} - self._in_cloud
+                wanted.setdefault(key, []).append(i)
+        ask = {r for key in wanted for r in self._local_rows[key]} - self._in_cloud
         if ask:
             self._in_cloud |= self._cloud_rows(s, database, ask, deadline)
-        held.update(i for i, ids in wanted.items() if not ids.isdisjoint(self._in_cloud))
+        # One row holds one message: of identical messages, only as many are
+        # held as the cloud has rows for them. Three copies of a result with
+        # two rows in the cloud leave the third out of the held set, even
+        # though the same text is there.
+        for key, positions in wanted.items():
+            rows = self._local_rows[key] & self._in_cloud
+            held.update(positions[:len(rows)])
         return held
 
     def _key(self, m: dict[str, Any], calls: dict[str, dict]) -> Optional[str]:

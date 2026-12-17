@@ -389,6 +389,28 @@ def test_infino_holds_what_this_machine_wrote_and_the_cloud_has(env, platform, t
     assert engine._key(personal[0], calls) is None and engine._key(personal[1], calls) is None
 
 
+def test_identical_messages_are_held_one_for_each_row_infino_has(env, platform, monkeypatch):
+    """Three identical tool results and two rows in the cloud: two are held.
+    One row must not vouch for every message whose text it has."""
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    calls = {f"c{i}": {"name": "read_file", "arguments": "{}"} for i in range(3)}
+    messages = [{"role": "system", "content": "You review pull requests."}] + [
+        {"role": "tool", "tool_call_id": f"c{i}", "name": "read_file", "content": "same output"}
+        for i in range(3)]
+    key = engine._key(messages[1], calls)
+    assert key and all(engine._key(m, calls) == key for m in messages[1:])
+    monkeypatch.setattr(engine, "_read_local", lambda *args: None)
+    monkeypatch.setattr(engine, "_cloud_rows",
+                        lambda s, database, row_ids, deadline: set(row_ids) & {"r1", "r2"})
+    engine._local_rows = {key: {"r1", "r2", "r3"}}
+    assert engine._held(messages, time.monotonic() + 5) == {1, 2}
+    # All three rows there: all three messages are held.
+    engine._in_cloud = set()
+    monkeypatch.setattr(engine, "_cloud_rows", lambda s, database, row_ids, deadline: set(row_ids))
+    assert engine._held(messages, time.monotonic() + 5) == {1, 2, 3}
+
+
 def test_the_query_has_no_phrase_in_it():
     """A call's JSON arguments are quoted; a quoted part of a query is a phrase,
     which a `tool_result` index without token positions refuses (HTTP 400)."""
