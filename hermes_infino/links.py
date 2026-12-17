@@ -11,7 +11,6 @@ hook's `{"action": "modify", "args": ...}` into the call's arguments).
 
 from __future__ import annotations
 
-import re
 from typing import Any, Optional
 
 from . import config
@@ -22,12 +21,11 @@ LINKS_ARG = "links"
 
 
 def _wire_name(server: str, tool: str) -> str:
-    """The name Hermes gives `tool` of MCP server `server`."""
-    try:  # inside Hermes: its own naming, which also shortens a long name
+    """The name Hermes gives `tool` of MCP server `server`, shortened when long."""
+    try:  # Hermes 1.0's split MCP package
         from tools.mcp.schema import mcp_prefixed_tool_name
-    except ImportError:
-        clean = lambda value: re.sub(r"[^A-Za-z0-9_]", "_", value)  # noqa: E731
-        return f"mcp__{clean(server)}__{clean(tool)}"
+    except ImportError:  # older Hermes keeps it in tools.mcp_tool_schema
+        from tools.mcp_tool_schema import mcp_prefixed_tool_name
     return mcp_prefixed_tool_name(server, tool)
 
 

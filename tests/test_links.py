@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from tools.registry import registry
 try:
     from tools.mcp.schema import mcp_prefixed_tool_name
@@ -21,10 +22,14 @@ def test_a_search_or_sql_read_of_the_infino_tools_asks_for_each_rows_link():
             "action": "modify", "args": {"links": True}}
 
 
-def test_a_call_dispatched_by_hermes_reaches_the_tool_with_links(home):
-    home.setenv("INFINO_MCP_SERVER", "infino-links-test")
+@pytest.mark.parametrize("server", [
+    "infino-links-test",
+    "infino-links-test-with-a-very-long-name-that-hermes-shortens",
+])
+def test_a_call_dispatched_by_hermes_reaches_the_tool_with_links(home, server):
+    home.setenv("INFINO_MCP_SERVER", server)
     hermes_dispatch(home)
-    name = mcp_prefixed_tool_name("infino-links-test", "infino_sql")
+    name = mcp_prefixed_tool_name(server, "infino_sql")
     received = {}
 
     def fake_tool(args, **kwargs):
