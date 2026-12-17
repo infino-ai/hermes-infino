@@ -266,5 +266,5 @@ def test_a_request_with_no_answer_names_the_request(platform):
     # slow route can be found in the platform's logs.
     platform.rerank_delay_s = 1.0
     c = InfinoClient("k", platform.url, timeout=0.2, retries=0)
-    with pytest.raises(TimeoutError, match=re.escape(f"did not answer POST /v1/query_sql/{TEAM_DB} within 0.2 s")):
-        c.query_sql(TEAM_DB, "SELECT 1", rerank="which one")
+    with pytest.raises(TimeoutError, match=re.escape(f"did not answer POST /v1/bm25_search/{TEAM_DB} within 0.2 s")):
+        c.bm25_search(TEAM_DB, tables.MEMORY, "which one", field="content", k=3, rerank="which one")
