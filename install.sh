@@ -371,13 +371,6 @@ install_tools() {
         "$MCP_SERVER_PACKAGE" </dev/null \
         || die "npm could not install the Infino tools; see its output above."
     [ -f "$TOOLS_JS" ] && [ -f "$CLIENT_JS" ] || die "npm finished, but $TOOLS_JS or $CLIENT_JS is missing."
-    # An earlier install kept the chunker in a package of its own, which
-    # nothing reads once INFINO_CLIENT names the server's.
-    if [ -d "$CLIENT_DIR/node_modules/$OLD_CHUNKER_PACKAGE" ]; then
-        "$NPM" uninstall --prefix "$CLIENT_DIR" --no-audit --no-fund --loglevel=error \
-            "$OLD_CHUNKER_PACKAGE" </dev/null \
-            || warn "could not remove $OLD_CHUNKER_PACKAGE from $CLIENT_DIR; it is unused and safe to delete."
-    fi
     ok "Infino tools in $CLIENT_DIR"
 }
 
@@ -512,6 +505,13 @@ install() {
     install_tools
     install_plugin
     configure_tools
+    # An earlier install kept the chunker in a package of its own. INFINO_CLIENT
+    # names it until configure_tools runs, so remove it only afterwards.
+    if [ -d "$CLIENT_DIR/node_modules/$OLD_CHUNKER_PACKAGE" ]; then
+        "$NPM" uninstall --prefix "$CLIENT_DIR" --no-audit --no-fund --loglevel=error \
+            "$OLD_CHUNKER_PACKAGE" </dev/null \
+            || warn "could not remove $OLD_CHUNKER_PACKAGE from $CLIENT_DIR; it is unused and safe to delete."
+    fi
     set_name
     check_install
     offer_login
