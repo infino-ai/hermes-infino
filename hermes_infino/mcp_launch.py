@@ -31,7 +31,7 @@ profile's `.env` never sets, so they reach this launcher as the block has them
 on every deployment, Remote Config included, and the plugin reads them too.
 
 Before the server starts, the local tables are created: the server writes its
-tools' descriptions from the fixed table's columns once, at its start, and a
+tools' descriptions from the tables' columns once, at its start, and a
 first session's plugin may not have made the tables yet.
 
 The server reads the local database with its own copy of the Infino engine,
