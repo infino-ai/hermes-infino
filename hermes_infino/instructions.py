@@ -9,7 +9,7 @@ list. The text is taken from Hermes's own connection to the server, never
 restated here, so it is always the running server's.
 
 One note is the plugin's own (`note`), in each mode: the server writes its
-text from the one table it is set to, and what it cannot know from that table
+text from the tables' columns and cards, and what it cannot know from them
 is how this plugin lays out the others.
 """
 
