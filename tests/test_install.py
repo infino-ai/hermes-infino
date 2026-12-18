@@ -123,3 +123,52 @@ def test_a_hermes_home_that_names_a_profile_is_left_to_hermes(tmp_path):
     (root / "profiles" / "dana").mkdir(parents=True)
     (root / "active_profile").write_text("ravi\n")
     assert hermes_argv(tmp_path, root / "profiles" / "dana", "config", "path") == "config path"
+
+
+def npm_calls(tmp_path: Path, old_chunker: bool) -> list[str]:
+    """The npm calls and configuration step of install.sh's `install`."""
+    script = INSTALL_SH.read_text()
+    assert script.rstrip().endswith("\nmain")
+    functions = tmp_path / "install_functions.sh"
+    functions.write_text(script.rstrip()[: -len("main")])
+    hermes_home = tmp_path / ".hermes"
+    client_dir = hermes_home / "infino-client"
+    log = tmp_path / "npm.log"
+    npm = tmp_path / "bin" / "npm"
+    npm.parent.mkdir(parents=True, exist_ok=True)
+    npm.write_text('#!/bin/sh\necho "$*" >> "$FAKE_NPM_LOG"\n')
+    npm.chmod(0o755)
+    dist = client_dir / "node_modules" / "@infino-ai" / "mcp-server" / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    (dist / "index.js").write_text("")
+    (dist / "cli.js").write_text("")
+    if old_chunker:
+        (client_dir / "node_modules" / "@infino-ai" / "code-context").mkdir(parents=True)
+    env = {**os.environ, "HERMES_HOME": str(hermes_home), "INSTALL_FUNCTIONS": str(functions),
+           "FAKE_NPM": str(npm), "FAKE_NPM_LOG": str(log)}
+    command = (
+        'source "$INSTALL_FUNCTIONS"; '
+        'detect_platform() { :; }; check_tools() { :; }; check_disk() { :; }; '
+        'check_network() { :; }; ensure_hermes() { :; }; ensure_node() { :; }; '
+        'install_plugin() { :; }; '
+        'configure_tools() { echo configure_tools >> "$FAKE_NPM_LOG"; }; '
+        'set_name() { :; }; check_install() { :; }; offer_login() { :; }; setup_hermes() { :; }; '
+        'NPM="$FAKE_NPM"; install')
+    subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, check=True)
+    return log.read_text().splitlines()
+
+
+def test_an_installed_old_chunker_package_is_uninstalled(tmp_path):
+    calls = npm_calls(tmp_path, old_chunker=True)
+    uninstall = next(i for i, call in enumerate(calls) if call.startswith("uninstall"))
+    assert calls[uninstall] == (
+        f"uninstall --prefix {tmp_path / '.hermes' / 'infino-client'} "
+        "--no-audit --no-fund --loglevel=error @infino-ai/code-context")
+    assert calls.index("configure_tools") < uninstall
+
+
+def test_no_old_chunker_package_means_no_uninstall(tmp_path):
+    calls = npm_calls(tmp_path, old_chunker=False)
+    assert any(call.startswith("install ") for call in calls)
+    assert "configure_tools" in calls
+    assert not any(call.startswith("uninstall") for call in calls)
