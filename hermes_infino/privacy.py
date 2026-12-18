@@ -125,8 +125,8 @@ BOT_CHAT_DELIVERY_MARK = '" output — scheduled job, not the user.'
 # How Hermes fences the memory it recalled for a turn (agent/memory_context.py).
 # A multimodal (list) user message carries the turn's injected context - the
 # fenced recall, then any plugin's context - as a text part of its own, kept
-# with the message (agent/turn_context.py); a string message keeps it in a
-# sidecar a provider is never handed.
+# with the message (agent/turn_context.py). A string turn keeps it in
+# `api_content`, which replaces `content` on the API-bound copy.
 RECALL_FENCE = "<memory-context>"
 # The end of that block. A message may quote the opening fence in what it
 # says; only a complete block is the recall Hermes appends.
@@ -253,7 +253,7 @@ def message_text(content: Any) -> str:
     Hermes adds to a turn for its recall: that is what memory - personal
     memory included - showed the model, not what anyone said. A multimodal
     turn carries it as a part of its own; a string turn sent to the model
-    (its `api_content`) carries the block at its end."""
+    (its `api_content`) carries it in the context appended to the ask."""
     if isinstance(content, list):
         return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and not _recalled(p))
     if not isinstance(content, str):
