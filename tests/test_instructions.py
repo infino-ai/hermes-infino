@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -134,6 +135,20 @@ def test_hermes_1_keeps_connections_in_the_clients_runtime_store(monkeypatch):
     assert instructions.server_instructions("infino") == ""
     store.servers["infino"] = connection("Begin with ask.")
     assert instructions.server_instructions("infino") == "Begin with ask."
+
+
+def test_a_client_that_keeps_its_connections_nowhere_warns(monkeypatch, caplog):
+    """A Hermes whose MCP client has neither `_servers` nor `_store.servers`
+    is one this plugin cannot read: it warns, and the prompt gets no
+    instructions."""
+    monkeypatch.setattr(instructions, "_mcp_tool", SimpleNamespace())
+    monkeypatch.setattr(instructions, "_mcp_scope", None)
+    with caplog.at_level(logging.WARNING, logger=instructions.__name__):
+        assert instructions.server_instructions("infino") == ""
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].name == instructions.__name__
+    assert "keeps its connections in neither `_servers` nor `_store.servers`" in warnings[0].getMessage()
 
 
 def test_the_installed_hermes_exposes_its_live_connections():
