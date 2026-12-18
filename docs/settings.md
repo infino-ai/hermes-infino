@@ -21,7 +21,7 @@ The sign-in's URL and personal database go with its key. They apply only when th
 | `INFINO_AUTHOR` | Who this profile's messages and memories are from, when Hermes doesn't say (default: the profile's name, on every surface, never the machine's user id). In a chat, the sender is the author. |
 | `INFINO_MCP_SERVER` | The Infino tools' name under `mcp_servers` (default `infino`). Environment only, since it names the config block. |
 | `INFINO_TOOLS` | The path to the Infino MCP server's `dist/index.js`. Set it in the `env` block; the tools don't start without it. |
-| `INFINO_CLIENT` | The path to SuperGrep's `dist/cli.js`, which cuts long messages into chunks for the cloud. Without it they go whole. |
+| `INFINO_CLIENT` | The path to the Infino MCP server's `dist/cli.js`, whose `chunk` command cuts long messages into chunks for the cloud. Without it they go whole. |
 | `INFINO_NODE` | The Node that runs both (default: the one Hermes's installer keeps). |
 | `INFINO_URL` | The Infino Cloud URL (default `https://api.platform.infino.ws`) |
 | `INFINO_TEAM_SKILLS` | `off` stops this profile loading the skills teammates publish (default on) |
