@@ -231,20 +231,19 @@ def _recall_start(content: str) -> int:
     append. Hermes's block starts with its system note; a complete block on
     its own line is also treated as one.
     """
-    start = content.rfind(RECALL_BLOCK)
+    start = content.find(RECALL_BLOCK)
     if start >= 0 and content.find(RECALL_CLOSE, start + len(RECALL_BLOCK)) >= 0:
         return start
-    close = content.rfind(RECALL_CLOSE)
-    while close >= 0:
-        start = content.rfind(RECALL_FENCE, 0, close)
-        if start >= 0:
-            after = start + len(RECALL_FENCE)
-            # A block is on its own line; a mention of the fence in a
-            # sentence is not.
-            if (after == len(content) or content[after] == "\n") and \
-                    (start == 0 or content[start - 1] == "\n"):
-                return start
-        close = content.rfind(RECALL_CLOSE, 0, close)
+    start = content.find(RECALL_FENCE)
+    while start >= 0:
+        after = start + len(RECALL_FENCE)
+        # A block is on its own line; a mention of the fence in a sentence
+        # is not. The first complete block starts the appended context.
+        if (after == len(content) or content[after] == "\n") and \
+                (start == 0 or content[start - 1] == "\n") and \
+                content.find(RECALL_CLOSE, after) >= 0:
+            return start
+        start = content.find(RECALL_FENCE, after)
     return -1
 
 
