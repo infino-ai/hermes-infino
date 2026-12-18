@@ -318,6 +318,16 @@ def test_recalled_memory_is_not_searched_with():
     assert "cardiologist" not in context.step_query(multimodal)
 
 
+def test_a_message_that_quotes_the_recall_fence_keeps_its_text():
+    """A person or the agent may write the opening fence in what they say;
+    only the complete block Hermes appends is recall."""
+    said = "The recall fence is <memory-context>.\nThis is still mine."
+    assert privacy.message_text(said) == said
+    for role in ("user", "assistant"):
+        messages = request(results=30) + [{"role": role, "content": said}]
+        assert context.step_query(messages) == said
+
+
 def test_a_short_session_goes_whole():
     """Until the session passes TURN_CHARS, its earlier turns go as Hermes
     built them: an instruction from its first turn stays in every request."""

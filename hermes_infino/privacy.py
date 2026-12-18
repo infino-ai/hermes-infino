@@ -128,6 +128,13 @@ BOT_CHAT_DELIVERY_MARK = '" output — scheduled job, not the user.'
 # with the message (agent/turn_context.py); a string message keeps it in a
 # sidecar a provider is never handed.
 RECALL_FENCE = "<memory-context>"
+# The end of that block. A message may quote the opening fence in what it
+# says; only a complete block is the recall Hermes appends.
+RECALL_CLOSE = "</memory-context>"
+# How the block Hermes builds starts (agent/memory_context.py). Its system
+# note follows the opening fence, so a message that only mentions the fence
+# is not mistaken for the append.
+RECALL_BLOCK = RECALL_FENCE + "\n[System note: The following is recalled memory context, NOT new user input."
 # A cron run's session id when Hermes's scheduler names it: cron_<job id>_<date>_<time>.
 CRON_SESSION = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
 # Hermes's record of the scheduled job the running code belongs to. Read only
@@ -213,7 +220,32 @@ def _recalled(part: dict) -> bool:
     """Whether a part of a message is the context Hermes added for the turn,
     which starts with the recall's fence (RECALL_FENCE)."""
     text = part.get("text")
-    return part.get("type") == "text" and isinstance(text, str) and text.startswith(RECALL_FENCE)
+    return (part.get("type") == "text" and isinstance(text, str)
+            and _recall_start(text) == 0)
+
+
+def _recall_start(content: str) -> int:
+    """Where the recall block Hermes appends to a string starts, or -1.
+
+    A message may mention the opening fence, so only a complete block is an
+    append. Hermes's block starts with its system note; a complete block on
+    its own line is also treated as one.
+    """
+    start = content.rfind(RECALL_BLOCK)
+    if start >= 0 and content.find(RECALL_CLOSE, start + len(RECALL_BLOCK)) >= 0:
+        return start
+    close = content.rfind(RECALL_CLOSE)
+    while close >= 0:
+        start = content.rfind(RECALL_FENCE, 0, close)
+        if start >= 0:
+            after = start + len(RECALL_FENCE)
+            # A block is on its own line; a mention of the fence in a
+            # sentence is not.
+            if (after == len(content) or content[after] == "\n") and \
+                    (start == 0 or content[start - 1] == "\n"):
+                return start
+        close = content.rfind(RECALL_CLOSE, 0, close)
+    return -1
 
 
 def message_text(content: Any) -> str:
@@ -221,12 +253,12 @@ def message_text(content: Any) -> str:
     Hermes adds to a turn for its recall: that is what memory - personal
     memory included - showed the model, not what anyone said. A multimodal
     turn carries it as a part of its own; a string turn sent to the model
-    (its `api_content`) carries it at its end, from the recall's fence on."""
+    (its `api_content`) carries the block at its end."""
     if isinstance(content, list):
         return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and not _recalled(p))
     if not isinstance(content, str):
         return ""
-    fence = content.find(RECALL_FENCE)
+    fence = _recall_start(content)
     return content if fence < 0 else content[:fence].rstrip()
 
 

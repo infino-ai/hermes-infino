@@ -408,6 +408,28 @@ def test_an_image_turn_stores_none_of_its_recalled_memory(mgr, tmp_path):
     assert "dentist" not in rows[0]["content"] and "memory-context" not in rows[0]["content"]
 
 
+def test_a_row_keeps_a_message_that_quotes_the_recall_fence(mgr, tmp_path):
+    _, p = mgr
+    user = "The recall fence is <memory-context>.\nThis is still mine."
+    assistant = "I can quote <memory-context> too.\nAnd keep the rest."
+    p.sync_turn(user, assistant, session_id="s1", messages=[
+        {"role": "user", "content": user},
+        {"role": "assistant", "content": assistant}])
+    p._drain()
+    assert [r["content"] for r in turn_rows(tmp_path)] == [user, assistant]
+
+
+def test_a_row_keeps_a_message_that_quotes_the_recall_fence(mgr, tmp_path):
+    _, p = mgr
+    user = "The recall fence is <memory-context>.\nThis is still mine."
+    assistant = "I can quote <memory-context> too.\nAnd keep the rest."
+    p.sync_turn(user, assistant, session_id="s1", messages=[
+        {"role": "user", "content": user},
+        {"role": "assistant", "content": assistant}])
+    p._drain()
+    assert [r["content"] for r in turn_rows(tmp_path)] == [user, assistant]
+
+
 def test_a_personal_memory_call_is_logged_without_its_text(mgr, tmp_path):
     _, p = mgr
     messages = [{"role": "user", "content": "remember my dentist is Tuesday"},
