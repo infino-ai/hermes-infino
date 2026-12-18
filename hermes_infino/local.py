@@ -86,6 +86,10 @@ MAX_VECTOR_DISTANCE = 0.8
 # How much wider each vector search goes when rows outside a recall's chat
 # took the places of rows within it (LocalStore._nearest_within).
 VECTOR_WIDEN = 4
+# How many times that search may widen after its first attempt. The cap keeps
+# a chat with few or no visible memories from scanning the whole vector table
+# on every recall; it then returns the visible rows found so far, if any.
+VECTOR_WIDEN_ROUNDS = 2
 
 _ARROW_TYPES = {
     "utf8": pa.utf8(),
@@ -366,8 +370,11 @@ class LocalStore:
         given. The vectors are in a table of their own, so the search cannot
         be scoped: while it returns as many rows as it was asked for, all
         near enough, and fewer than `n` of them are within `where`, it is
-        asked again for VECTOR_WIDEN times as many."""
+        asked again for VECTOR_WIDEN times as many, at most
+        VECTOR_WIDEN_ROUNDS times. At the cap it returns the rows within
+        `where` found so far, which is nothing when the chat sees none."""
         table, k = db.open_table(VECTORS), n
+        widened = 0
         while True:
             found = table.vector_search(tables.EMBEDDING_COLUMN, vector, k, None, None, None,
                                         [tables.ROW_ID, "score"]).to_pylist()
@@ -376,9 +383,11 @@ class LocalStore:
                 return near
             inside = self._within(db, [r[tables.ROW_ID] for r in near], where)
             kept = [r for r in near if r[tables.ROW_ID] in inside]
-            if len(kept) >= n or len(found) < k or len(near) < len(found):
+            if (len(kept) >= n or len(found) < k or len(near) < len(found)
+                    or widened == VECTOR_WIDEN_ROUNDS):
                 return kept[:n]
             k *= VECTOR_WIDEN
+            widened += 1
 
     def keyword_search(self, table: str, column: str, query: str, k: int, projection: list[str], db=None) -> list[dict]:
         """The `k` best rows of `table` for `query` by BM25 over `column`,
