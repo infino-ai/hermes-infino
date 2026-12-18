@@ -51,20 +51,17 @@ import shutil
 import sys
 from pathlib import Path
 
-# The server's settings for each mode: its tools over the tables the plugin
-# keeps, conversations the table a call reads when it names none
-# (INFINO_MCP_TABLE), and what was said (`content`) the column a search or
-# count of it reads when it names none (INFINO_MCP_TEXT_COLUMN): left to
-# itself the server picks that column, and not the same one on every
-# connection. In both modes it offers no tool that writes
+# The server's settings for each mode. No fixed table: the team database may
+# hold the team's own data beside the plugin's tables (a mailbox, tickets,
+# documents), and the server writes its instructions for every table it
+# reaches, searches by meaning and the service's grader included, where a
+# fixed table would have them written from conversations alone. In both
+# modes it offers no tool that writes
 # (INFINO_MCP_READ_ONLY): the plugin writes, the tools read. Signed in, it
 # reaches the team database only (INFINO_MCP_SCOPE), not every database the
 # key may see, so never the personal one. Not signed in, it is pointed at the
 # team tables' folder, and the personal folder beside it is not in its reach.
-PRIMARY_TABLE = "conversations"
-PRIMARY_COLUMN = "content"
-LOCAL_ENV = {"INFINO_MCP_TABLE": PRIMARY_TABLE, "INFINO_MCP_TEXT_COLUMN": PRIMARY_COLUMN,
-             "INFINO_MCP_READ_ONLY": "1"}
+LOCAL_ENV = {"INFINO_MCP_READ_ONLY": "1"}
 CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
 # The setting naming the server's `dist/index.js`, and the one that named the
 # tools' server before it (now the chunker alone, chunks.py).
