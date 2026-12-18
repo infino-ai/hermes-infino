@@ -270,7 +270,7 @@ def step_query(messages: list[dict[str, Any]]) -> str:
     personal memory included, never goes into the search."""
     for m in reversed(messages):
         if m.get("role") == "assistant":
-            parts = [privacy.message_text(m.get("content"))]
+            parts = [privacy.message_text(m.get("content"), role="assistant")]
             for call in m.get("tool_calls") or ():
                 fn = (call or {}).get("function") or {}
                 name = str(fn.get("name", ""))
@@ -280,7 +280,7 @@ def step_query(messages: list[dict[str, Any]]) -> str:
             if query:
                 return _query(query)
         if m.get("role") == "user":
-            return _query(privacy.message_text(m.get("content")))
+            return _query(privacy.message_text(m.get("content"), role="user", api_bound=True))
     return ""
 
 
@@ -878,8 +878,10 @@ class InfinoContextEngine(ContextEngine):
         raw = hashlib.sha256(json.dumps([m.get("role"), m.get("content"), m.get("tool_calls"), m.get("name"),
                                          m.get("tool_name"), call], default=str).encode()).hexdigest()
         if raw not in self._keys:
-            cells = provider.conversation_cells(m, calls)
-            whole = len(privacy.message_text(m.get("content"))) <= provider.MAX_TEXT_CHARS
+            role = str(m.get("role") or "")
+            cells = provider.conversation_cells(m, calls, api_bound=role == "user")
+            whole = len(privacy.message_text(m.get("content"), role=role,
+                                             api_bound=role == "user")) <= provider.MAX_TEXT_CHARS
             if not (cells["content"] or cells["tool_name"]):
                 self._keys[raw] = ""
             elif not whole or privacy.WITHHELD in cells["tool_args"] or cells["tool_result"] == privacy.WITHHELD:

@@ -419,6 +419,19 @@ def test_a_row_keeps_a_message_that_quotes_the_recall_fence(mgr, tmp_path):
     assert [r["content"] for r in turn_rows(tmp_path)] == [user, assistant]
 
 
+def test_a_row_keeps_a_complete_recall_block_quoted_in_a_message(mgr, tmp_path):
+    _, p = mgr
+    recalled = ("<memory-context>\n[System note: The following is recalled memory context, NOT new user "
+                "input.]\n\n- Sam sees a cardiologist on Friday\n</memory-context>")
+    user = f"I can quote this:\n{recalled}\nThis is still mine."
+    assistant = f"Me too:\n{recalled}\nAnd keep the rest."
+    p.sync_turn(user, assistant, session_id="s1", messages=[
+        {"role": "user", "content": user},
+        {"role": "assistant", "content": assistant}])
+    p._drain()
+    assert [r["content"] for r in turn_rows(tmp_path)] == [user, assistant]
+
+
 def test_a_personal_memory_call_is_logged_without_its_text(mgr, tmp_path):
     _, p = mgr
     messages = [{"role": "user", "content": "remember my dentist is Tuesday"},

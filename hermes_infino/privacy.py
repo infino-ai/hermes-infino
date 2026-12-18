@@ -221,43 +221,68 @@ def _recalled(part: dict) -> bool:
     which starts with the recall's fence (RECALL_FENCE)."""
     text = part.get("text")
     return (part.get("type") == "text" and isinstance(text, str)
-            and _recall_start(text) == 0)
+            and _recall_start(text, allow_plugin_context=True) == 0)
 
 
-def _recall_start(content: str) -> int:
+def _block_end(content: str, start: int) -> int:
+    """The offset just after the complete recall block at `start`, or -1.
+
+    Hermes's block starts with its system note. A complete block on its own
+    line is also one, as it was before the note was added."""
+    if start and content[start - 1] != "\n":
+        return -1
+    if content.startswith(RECALL_BLOCK, start):
+        close = content.find(RECALL_CLOSE, start + len(RECALL_BLOCK))
+        return -1 if close < 0 else close + len(RECALL_CLOSE)
+    if not content.startswith(RECALL_FENCE, start):
+        return -1
+    after = start + len(RECALL_FENCE)
+    if after < len(content) and content[after] != "\n":
+        return -1
+    close = content.find(RECALL_CLOSE, after)
+    return -1 if close < 0 else close + len(RECALL_CLOSE)
+
+
+def _recall_start(content: str, *, allow_plugin_context: bool = False) -> int:
     """Where the recall block Hermes appends to a string starts, or -1.
 
-    A message may mention the opening fence, so only a complete block is an
-    append. Hermes's block starts with its system note; a complete block on
-    its own line is also treated as one.
-    """
-    start = content.find(RECALL_BLOCK)
-    if start >= 0 and content.find(RECALL_CLOSE, start + len(RECALL_BLOCK)) >= 0:
-        return start
-    start = content.find(RECALL_FENCE)
-    while start >= 0:
-        after = start + len(RECALL_FENCE)
-        # A block is on its own line; a mention of the fence in a sentence
-        # is not. The first complete block starts the appended context.
-        if (after == len(content) or content[after] == "\n") and \
-                (start == 0 or content[start - 1] == "\n") and \
-                content.find(RECALL_CLOSE, after) >= 0:
-            return start
-        start = content.find(RECALL_FENCE, after)
-    return -1
+    A message may mention the opening fence, and may quote a complete block
+    with text after it, so only a block at the end of the string is an
+    append. On the API-bound copy Hermes appends the recall, then any
+    plugin's context, so `allow_plugin_context` also accepts a block whose
+    close is followed by a blank line."""
+    found = -1
+    start = 0
+    while True:
+        start = content.find(RECALL_FENCE, start)
+        if start < 0:
+            return found
+        end = _block_end(content, start)
+        if end >= 0:
+            tail = content[end:]
+            if not tail.strip() or (allow_plugin_context and tail.startswith("\n\n")):
+                found = start
+        start += len(RECALL_FENCE)
 
 
-def message_text(content: Any) -> str:
+def message_text(content: Any, role: str = "", api_bound: bool = False) -> str:
     """A message's text: the string, or its text parts joined, without what
     Hermes adds to a turn for its recall: that is what memory - personal
     memory included - showed the model, not what anyone said. A multimodal
     turn carries it as a part of its own; a string turn sent to the model
-    (its `api_content`) carries it in the context appended to the ask."""
+    (its `api_content`) carries it in the context appended to the ask.
+
+    `role` is who spoke: Hermes appends recall only to a user message, so an
+    assistant's or a tool's text is kept as it is. `api_bound` marks the
+    API's copy, where plugin context follows the recall in the same string."""
     if isinstance(content, list):
-        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and not _recalled(p))
-    if not isinstance(content, str):
-        return ""
-    fence = _recall_start(content)
+        parts = [p for p in content if isinstance(p, dict)]
+        if role and role != "user":
+            return "\n".join(p.get("text", "") for p in parts)
+        return "\n".join(p.get("text", "") for p in parts if not _recalled(p))
+    if not isinstance(content, str) or (role and role != "user"):
+        return content if isinstance(content, str) else ""
+    fence = _recall_start(content, allow_plugin_context=api_bound)
     return content if fence < 0 else content[:fence].rstrip()
 
 
@@ -314,7 +339,7 @@ def delivered_jobs(messages: Iterable[dict]) -> list[str]:
     for m in messages or ():
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
-        lines = [line.strip() for line in message_text(m.get("content")).splitlines()]
+        lines = [line.strip() for line in message_text(m.get("content"), role="user").splitlines()]
         for i, line in enumerate(lines):
             if line.startswith(DELIVERY_PREFIX) and line.endswith(DELIVERY_SUFFIX):
                 found.append(line[len(DELIVERY_PREFIX):-len(DELIVERY_SUFFIX)].strip())

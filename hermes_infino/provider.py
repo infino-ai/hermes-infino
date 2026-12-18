@@ -272,16 +272,18 @@ def _scrubbed(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
     return _clip(scrub(s[:limit + SCRUB_MARGIN_CHARS]), limit) if s else ""
 
 
-def conversation_cells(m: dict, called: dict[str, dict]) -> dict[str, str]:
+def conversation_cells(m: dict, called: dict[str, dict], api_bound: bool = False) -> dict[str, str]:
     """What a message's row in `conversations` holds of it: its role, its
     text (scrubbed, without what recall added), and for a model reply the
     tools it called with their arguments, a personal call's withheld; for a
     tool's result, the result, withheld for a personal call. `called` is
     each tool call's function by its id, which names a result's tool. The
-    context engine reads it to tell a message Infino holds (context.py)."""
+    context engine reads it to tell a message Infino holds (context.py).
+    `api_bound` marks a request's copy, whose string carries the recall
+    Hermes appended after the user's own text."""
     role = str(m.get("role") or "")
     tool_name = tool_args = tool_result = ""
-    content = privacy.message_text(m.get("content"))
+    content = privacy.message_text(m.get("content"), role=role, api_bound=api_bound)
     if role == "assistant" and m.get("tool_calls"):
         calls = [c.get("function") or {} for c in m["tool_calls"]]
         tool_name = ",".join(str(c.get("name", "")) for c in calls)
@@ -325,7 +327,7 @@ def _turn_messages(messages: list[dict[str, Any]], user_content: str) -> list[di
             continue
         if latest_user is None:
             latest_user = i
-        if key and key in privacy.message_text(messages[i].get("content")):
+        if key and key in privacy.message_text(messages[i].get("content"), role="user"):
             return messages[i:]
     return messages[latest_user:] if latest_user is not None else messages
 

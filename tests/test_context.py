@@ -328,6 +328,29 @@ def test_a_message_that_quotes_the_recall_fence_keeps_its_text():
         assert context.step_query(messages) == said
 
 
+def test_a_message_that_quotes_a_complete_recall_block_keeps_the_text_after_it():
+    """Only the context Hermes appends is recall; a complete block quoted
+    in a message is still the message's own text."""
+    recalled = ("<memory-context>\n[System note: The following is recalled memory context, NOT new user "
+                "input.]\n\n- Sam sees a cardiologist on Friday\n</memory-context>")
+    said = f"I can quote this:\n{recalled}\nThis is still mine."
+    assert privacy.message_text(said) == said
+    for role in ("user", "assistant"):
+        messages = request(results=30) + [{"role": role, "content": said}]
+        assert context.step_query(messages) == said
+
+
+def test_recalled_memory_with_plugin_context_is_not_searched_with():
+    """Hermes appends the recall, then any plugin's context; neither is the ask."""
+    recalled = ("<memory-context>\n[System note: The following is recalled memory context, NOT new user "
+                "input.]\n\n- Sam sees a cardiologist on Friday\n</memory-context>")
+    messages = request(results=30) + [{
+        "role": "user",
+        "content": f"Where is recordApplied?\n\n{recalled}\n\nA plugin's own context",
+    }]
+    assert context.step_query(messages) == "Where is recordApplied?"
+
+
 def test_a_short_session_goes_whole():
     """Until the session passes TURN_CHARS, its earlier turns go as Hermes
     built them: an instruction from its first turn stays in every request."""
