@@ -36,6 +36,8 @@ NO_EMBEDDING_SERVER = ('schema field "embedding" of type "embedding" needs an em
 OVER_BUDGET = "append error: over budget: the connection's memory budget is spent"
 # Rows a reranked search reads before grading: the deployment's triage pool.
 RERANK_POOL = 1_000
+# How many pieces an answer is sent in when the platform trickles (`trickle_s`).
+TRICKLE_PIECES = 10
 # The routes that take a person's session (X-Session-Token), not an API key.
 CONSOLE_ROUTES = ("/v1/auth/", "/v1/login", "/v1/signup", "/v1/whoami", "/v1/keys")
 
@@ -60,6 +62,7 @@ class FakePlatform:
         self.rerank_statuses: list[int] = []  # the next reranked searches answer these statuses, in order
         self.rerank_delay_s = 0.0      # a reranked search answers after this long
         self.upload_delay_s = 0.0      # an upload session's PUT answers after this long
+        self.trickle_s = 0.0           # every answer is sent in TRICKLE_PIECES pieces, this long apart
         self.reranked: list[dict] = []  # each reranked search's body
         self.sql_searches: list[str] = []  # the database of each statement ranking through a search relation
         # An engine older than search relations in query_sql: every statement
@@ -158,7 +161,14 @@ class FakePlatform:
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                if not fake.trickle_s:
+                    self.wfile.write(raw)
+                    return
+                step = max(1, -(-len(raw) // TRICKLE_PIECES))
+                for at in range(0, len(raw), step):  # each piece within a socket timeout, the whole past it
+                    self.wfile.write(raw[at:at + step])
+                    self.wfile.flush()
+                    time.sleep(fake.trickle_s)
 
             def _refused_key(self) -> bool:
                 """Record the request's key; answer 401 when the platform does not know it."""
