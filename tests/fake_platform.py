@@ -59,6 +59,7 @@ class FakePlatform:
         self.grade = None
         self.rerank_statuses: list[int] = []  # the next reranked searches answer these statuses, in order
         self.rerank_delay_s = 0.0      # a reranked search answers after this long
+        self.upload_delay_s = 0.0      # an upload session's PUT answers after this long
         self.reranked: list[dict] = []  # each reranked search's body
         self.hybrid_statuses: list[int] = []  # the next hybrid searches of `memory` answer these, in order
         self.hybrid_tables: list[str] = []  # the table of every hybrid search, in order
@@ -215,6 +216,8 @@ class FakePlatform:
                 parsed = urllib.parse.urlparse(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
                 data = self.rfile.read(length)
+                if fake.upload_delay_s:
+                    time.sleep(fake.upload_delay_s)  # outside the lock: other requests go on meanwhile
                 with fake._lock:
                     fake.requests.append((parsed.path, "{}"))
                     fake.user_agents.append(self.headers.get("User-Agent") or "")

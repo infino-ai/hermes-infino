@@ -268,3 +268,16 @@ def test_a_request_with_no_answer_names_the_request(platform):
     c = InfinoClient("k", platform.url, timeout=0.2, retries=0)
     with pytest.raises(TimeoutError, match=re.escape(f"did not answer POST /v1/bm25_search/{TEAM_DB} within 0.2 s")):
         c.bm25_search(TEAM_DB, tables.MEMORY, "which one", field="content", k=8, rerank="which one")
+
+
+def test_an_upload_with_no_answer_does_not_name_its_session(platform, monkeypatch):
+    # An upload session's URL is its credential: the timeout says only that
+    # an upload session's PUT had no answer, never the URL.
+    monkeypatch.setattr(client_mod, "UPLOAD_TIMEOUT_S", 0.2)
+    platform.upload_delay_s = 1.0
+    url = platform.url + "/upload/rows/part-0?signature=the-session-credential"
+    c = InfinoClient("k", platform.url, timeout=0.2, retries=0)
+    with pytest.raises(TimeoutError) as raised:
+        c._put(url, b"{}")
+    assert str(raised.value) == "the platform did not answer PUT to an upload session within 0.2 s"
+    assert "the-session-credential" not in str(raised.value) and "/upload/" not in str(raised.value)
