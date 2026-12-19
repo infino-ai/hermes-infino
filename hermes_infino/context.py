@@ -70,11 +70,13 @@ import copy
 import hashlib
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
 from agent.context_engine import ContextEngine
+from agent.memory_provider import spawn_context_thread
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.tool_dispatch_helpers import make_tool_result_message
 
@@ -131,7 +133,9 @@ ROUTE_K = 3 * SEARCH_K
 KEYWORD_COLUMNS = ("tool_result", "content")
 # A search that has not answered by then is skipped: the request goes as
 # Hermes built it. The agent's model call waits on it. The seconds are the
-# whole search's, its fallbacks (keyword-only, no triage pass) included.
+# whole search's, its fallbacks (keyword-only, no triage pass) included, and
+# they bound the wall clock: a socket's timeout bounds each read alone, so an
+# answer that trickles in would outlast it (select_context).
 SEARCH_TIMEOUT_S = 5.0
 # Every one a column of `conversations` as this version makes it (tables.py).
 FOUND_COLUMNS = ["session_id", "seq", tables.CHUNK, "role", "content", "tool_name", "tool_args", "tool_result",
@@ -666,6 +670,9 @@ class InfinoContextEngine(ContextEngine):
         self._model: dict[str, Any] = {}
         # That compressor, built the first time it is needed.
         self._compressor: Any = None
+        # The thread of the last context search (select_context), which may
+        # outlive the request that stopped waiting for it.
+        self._searching: Optional[threading.Thread] = None
 
     @property
     def name(self) -> str:
@@ -689,11 +696,12 @@ class InfinoContextEngine(ContextEngine):
         (they hold connections and locks); a compressor built for another agent
         stays with it (it holds that agent's clients)."""
         compressor, self._compressor = self._compressor, None
+        searching, self._searching = self._searching, None  # a thread is this agent's, and is not copied
         shared = {id(v): v for v in (self._session_db, self._persistence) if v is not None}
         try:
             return copy.deepcopy(self, shared)
         finally:
-            self._compressor = compressor
+            self._compressor, self._searching = compressor, searching
 
     def _bind_compressor(self) -> None:
         """Hand the fallback compressor, once built, the session as Hermes handed it here."""
@@ -762,6 +770,8 @@ class InfinoContextEngine(ContextEngine):
         request: the system prompt and tool schemas Hermes adds to `messages`
         take their share of the budget first."""
         self.compression_count += 1
+        if self._searching is not None:  # it reads and fills what _held keeps: one at a time
+            self._searching.join()
         try:
             held = self._held(messages, time.monotonic() + SEARCH_TIMEOUT_S)
         except Exception as e:  # no answer: nothing is known to be in Infino
@@ -978,7 +988,39 @@ class InfinoContextEngine(ContextEngine):
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
+        """The request select() builds, waiting at most SEARCH_TIMEOUT_S of
+        wall clock for it: the search runs on a thread of its own, and one
+        that has not ended by then is left to finish while the request goes
+        as Hermes built it. Until it ends no other search starts, so a slow
+        platform holds up no step and never has two of one agent's searches
+        at a time."""
+        if self._searching is not None and self._searching.is_alive():
+            logger.info("infino: the last context search of session %s has not ended; sending the request as built",
+                        self._session_id or "(none)")
+            return None
         deadline = time.monotonic() + SEARCH_TIMEOUT_S
-        return select(request_messages, self._session_id,
-                      lambda query, session: self._search(query, session, request_messages, deadline),
-                      self._gateway(), held=lambda: self._held(request_messages, deadline))
+        session, gateway = self._session_id, self._gateway()
+        answer: list[Any] = []
+        failed: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                answer.append(select(
+                    request_messages, session,
+                    lambda query, session: self._search(query, session, request_messages, deadline),
+                    gateway, held=lambda: self._held(request_messages, deadline)))
+            except BaseException as e:  # raised to the caller, as it was before the search had a thread
+                failed.append(e)
+
+        thread = spawn_context_thread(run, name="infino-context-search")
+        thread.daemon = True  # a search left running never holds the process open
+        self._searching = thread
+        thread.start()
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            logger.info("infino: the context search took more than %s s; sending the request as built",
+                        SEARCH_TIMEOUT_S)
+            return None
+        if failed:
+            raise failed[0]
+        return answer[0] if answer else None
