@@ -29,7 +29,7 @@ set -euo pipefail
 # What the plugin is tested with, and what it installs. Kept in step with the
 # README's install steps.
 MIN_HERMES="0.22.6"
-TESTED_HERMES="0.23.6"
+TESTED_HERMES="1.0.6"
 MIN_NODE="22.19.0"
 MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.26.0"
 # The package that cut long text into chunks before the server did.

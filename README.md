@@ -50,6 +50,7 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | [Permissions](docs/permissions.md) | Team and personal databases, and a key of its own for every person and bot |
 | [Running a fleet](docs/fleet.md) | One team database for everyone, and cutting someone off |
 | [The Infino tools](docs/tools.md) | The search tools the agent gets, and which accounts get which |
+| [Smaller requests in long sessions](docs/context.md) | A context engine a profile can turn on, which sends what Infino ranks for the agent's current step instead of the session's earlier turns |
 | [What the plugin keeps, and where](docs/data.md) | How each table is filled, forgetting, encryption and sync |
 | [Settings](docs/settings.md) | Every setting, and which one wins |
 
