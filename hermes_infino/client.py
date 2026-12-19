@@ -103,6 +103,13 @@ class LoadFailed(InfinoError):
     table: a load keeps what it committed before it failed."""
 
 
+def _no_answer(method: str, path: str, timeout_s: float) -> TimeoutError:
+    """The TimeoutError for a request that was sent and had no answer within
+    `timeout_s`. It names the request (its query left out), so the route that
+    was slow can be found in the platform's logs."""
+    return TimeoutError(f"the platform did not answer {method} {path} within {timeout_s:g} s")
+
+
 class InfinoClient:
     """One API key against one platform URL."""
 
@@ -289,9 +296,12 @@ class InfinoClient:
         URL is its credential, so no key goes with it. A refusal of it is
         LoadsUnsupported, as the session's opening would be."""
         req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Length": str(len(data)), "User-Agent": USER_AGENT})
+        timeout_s = max(self._timeout, UPLOAD_TIMEOUT_S)
         try:
-            with urllib.request.urlopen(req, timeout=max(self._timeout, UPLOAD_TIMEOUT_S)) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                 resp.read()
+        except TimeoutError:
+            raise _no_answer("PUT", "to an upload session", timeout_s) from None
         except urllib.error.HTTPError as e:
             message = e.read().decode("utf-8", "replace")
             if e.code in NO_LOADS_STATUSES:
@@ -411,6 +421,8 @@ class InfinoClient:
                 with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                     raw = resp.read()
                     return json.loads(raw) if raw else {}
+            except TimeoutError:
+                raise _no_answer(method, path, self._timeout) from None
             except urllib.error.HTTPError as e:
                 message = e.read().decode("utf-8", "replace")
                 if e.code in RETRYABLE_STATUSES and attempt < self._retries:
@@ -560,6 +572,8 @@ class Console:
                 with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                     raw = resp.read()
                     return (json.loads(raw) if raw else {}), resp.headers, resp.status
+            except TimeoutError:
+                raise _no_answer(method, path, self._timeout) from None
             except urllib.error.HTTPError as e:
                 message = e.read().decode("utf-8", "replace")
                 try:

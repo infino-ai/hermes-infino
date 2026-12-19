@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_infino import cli, config, embed, mcp_launch, tables
+from hermes_infino import client as client_mod
 
 from .helpers import (PERSONAL_DB, TEAM_DB, fake_embed, local, make_manager, personal_rows, sign_in,
                       write_tools_setting)
@@ -705,6 +706,17 @@ def test_sync_to_an_unreachable_platform_reports_it(home, tmp_path, capsys):
     config.write_credentials({"url": DEAD_URL, "api_key": "k", "team_database": TEAM_DB}, tmp_path)
     assert run("sync") == 1
     assert "could not reach the platform" in capsys.readouterr().err
+
+
+def test_sync_names_the_request_the_platform_did_not_answer(home, platform, tmp_path, monkeypatch, capsys):
+    def no_answer(client, name):
+        raise client_mod._no_answer("POST", f"/v1/create_database/{name}", 20.0)
+
+    monkeypatch.setattr(cli.InfinoClient, "create_database", no_answer)
+    sign_in(tmp_path, platform)
+    assert run("sync") == 1
+    assert f"infino: the platform did not answer POST /v1/create_database/{TEAM_DB} within 20 s" in \
+        capsys.readouterr().err
 
 
 @pytest.mark.parametrize("failure", [urllib.error.URLError("connection reset"), TimeoutError("timed out")])

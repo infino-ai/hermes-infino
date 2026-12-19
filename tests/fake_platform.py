@@ -61,6 +61,7 @@ class FakePlatform:
         self.grade = None
         self.rerank_statuses: list[int] = []  # the next reranked searches answer these statuses, in order
         self.rerank_delay_s = 0.0      # a reranked search answers after this long
+        self.upload_delay_s = 0.0      # an upload session's PUT answers after this long
         self.trickle_s = 0.0           # every answer is sent in TRICKLE_PIECES pieces, this long apart
         self.reranked: list[dict] = []  # each reranked search's body
         self.sql_searches: list[str] = []  # the database of each statement ranking through a search relation
@@ -230,6 +231,8 @@ class FakePlatform:
                 parsed = urllib.parse.urlparse(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
                 data = self.rfile.read(length)
+                if fake.upload_delay_s:
+                    time.sleep(fake.upload_delay_s)  # outside the lock: other requests go on meanwhile
                 with fake._lock:
                     fake.requests.append((parsed.path, "{}"))
                     fake.user_agents.append(self.headers.get("User-Agent") or "")
