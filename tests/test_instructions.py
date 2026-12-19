@@ -126,6 +126,18 @@ def test_the_resolvers_key_wins(monkeypatch):
     assert instructions.server_instructions("infino") == "Profile B's."
 
 
+def test_hermes_1_keeps_its_connections_in_the_mcp_packages_store(monkeypatch):
+    """Hermes 1.0 moved its MCP client into the tools.mcp package: the
+    connections are models._store.servers, read live, and models resolves keys."""
+    store = SimpleNamespace(servers={})
+    models = SimpleNamespace(_store=store, _resolve_server_key=lambda n: ("profile-a", n))
+    monkeypatch.setattr(instructions, "_mcp_tool", instructions._Hermes1Client(models))
+    monkeypatch.setattr(instructions, "_mcp_scope", models)
+    assert instructions.server_instructions("infino") == ""
+    store.servers[("profile-a", "infino")] = connection("Begin with ask.")
+    assert instructions.server_instructions("infino") == "Begin with ask."
+
+
 def test_hermes_1_keeps_connections_in_the_clients_runtime_store(monkeypatch):
     """From Hermes 1.0, tools.mcp_tool is the connection module: no `_servers`,
     the live connections in `_store.servers`, read when asked."""
