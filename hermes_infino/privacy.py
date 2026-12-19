@@ -15,7 +15,8 @@ asked, and all it answered.
 What a person says in a conversation is the conversation, and is kept as
 said; this covers the memory written from it. What memory recalled for a
 turn is not said by anyone: Hermes keeps a multimodal turn's recall in the
-user message itself, and a message's text leaves it out (`message_text`).
+user message itself, and sends a string turn's at the end of its text; a
+message's text leaves it out (`message_text`).
 
 Personal transcripts. A session's whole conversation and traces are
 personal, and go to the person's own database (or stay on this machine)
@@ -124,9 +125,16 @@ BOT_CHAT_DELIVERY_MARK = '" output — scheduled job, not the user.'
 # How Hermes fences the memory it recalled for a turn (agent/memory_context.py).
 # A multimodal (list) user message carries the turn's injected context - the
 # fenced recall, then any plugin's context - as a text part of its own, kept
-# with the message (agent/turn_context.py); a string message keeps it in a
-# sidecar a provider is never handed.
+# with the message (agent/turn_context.py). A string turn keeps it in
+# `api_content`, which replaces `content` on the API-bound copy.
 RECALL_FENCE = "<memory-context>"
+# The end of that block. A message may quote the opening fence in what it
+# says; only a complete block is the recall Hermes appends.
+RECALL_CLOSE = "</memory-context>"
+# How the block Hermes builds starts (agent/memory_context.py). Its system
+# note follows the opening fence, so a message that only mentions the fence
+# is not mistaken for the append.
+RECALL_BLOCK = RECALL_FENCE + "\n[System note: The following is recalled memory context, NOT new user input."
 # A cron run's session id when Hermes's scheduler names it: cron_<job id>_<date>_<time>.
 CRON_SESSION = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
 # Hermes's record of the scheduled job the running code belongs to. Read only
@@ -212,16 +220,70 @@ def _recalled(part: dict) -> bool:
     """Whether a part of a message is the context Hermes added for the turn,
     which starts with the recall's fence (RECALL_FENCE)."""
     text = part.get("text")
-    return part.get("type") == "text" and isinstance(text, str) and text.startswith(RECALL_FENCE)
+    return (part.get("type") == "text" and isinstance(text, str)
+            and _recall_start(text, allow_plugin_context=True) == 0)
 
 
-def message_text(content: Any) -> str:
-    """A message's text: the string, or its text parts joined, without the part
-    Hermes adds to a multimodal turn for its recall: that is what memory -
-    personal memory included - showed the model, not what anyone said."""
+def _block_end(content: str, start: int) -> int:
+    """The offset just after the complete recall block at `start`, or -1.
+
+    Hermes's block starts with its system note. A complete block on its own
+    line is also one, as it was before the note was added."""
+    if start and content[start - 1] != "\n":
+        return -1
+    if content.startswith(RECALL_BLOCK, start):
+        close = content.find(RECALL_CLOSE, start + len(RECALL_BLOCK))
+        return -1 if close < 0 else close + len(RECALL_CLOSE)
+    if not content.startswith(RECALL_FENCE, start):
+        return -1
+    after = start + len(RECALL_FENCE)
+    if after < len(content) and content[after] != "\n":
+        return -1
+    close = content.find(RECALL_CLOSE, after)
+    return -1 if close < 0 else close + len(RECALL_CLOSE)
+
+
+def _recall_start(content: str, *, allow_plugin_context: bool = False) -> int:
+    """Where the recall block Hermes appends to a string starts, or -1.
+
+    A message may mention the opening fence, and may quote a complete block
+    with text after it, so only a block at the end of the string is an
+    append. On the API-bound copy Hermes appends the recall, then any
+    plugin's context, so `allow_plugin_context` also accepts a block whose
+    close is followed by a blank line."""
+    found = -1
+    start = 0
+    while True:
+        start = content.find(RECALL_FENCE, start)
+        if start < 0:
+            return found
+        end = _block_end(content, start)
+        if end >= 0:
+            tail = content[end:]
+            if not tail.strip() or (allow_plugin_context and tail.startswith("\n\n")):
+                found = start
+        start += len(RECALL_FENCE)
+
+
+def message_text(content: Any, role: str = "", api_bound: bool = False) -> str:
+    """A message's text: the string, or its text parts joined, without what
+    Hermes adds to a turn for its recall: that is what memory - personal
+    memory included - showed the model, not what anyone said. A multimodal
+    turn carries it as a part of its own; a string turn sent to the model
+    (its `api_content`) carries it in the context appended to the ask.
+
+    `role` is who spoke: Hermes appends recall only to a user message, so an
+    assistant's or a tool's text is kept as it is. `api_bound` marks the
+    API's copy, where plugin context follows the recall in the same string."""
     if isinstance(content, list):
-        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and not _recalled(p))
-    return content if isinstance(content, str) else ""
+        parts = [p for p in content if isinstance(p, dict)]
+        if role and role != "user":
+            return "\n".join(p.get("text", "") for p in parts)
+        return "\n".join(p.get("text", "") for p in parts if not _recalled(p))
+    if not isinstance(content, str) or (role and role != "user"):
+        return content if isinstance(content, str) else ""
+    fence = _recall_start(content, allow_plugin_context=api_bound)
+    return content if fence < 0 else content[:fence].rstrip()
 
 
 # -- personal transcripts ---------------------------------------------------------
@@ -277,7 +339,7 @@ def delivered_jobs(messages: Iterable[dict]) -> list[str]:
     for m in messages or ():
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
-        lines = [line.strip() for line in message_text(m.get("content")).splitlines()]
+        lines = [line.strip() for line in message_text(m.get("content"), role="user").splitlines()]
         for i, line in enumerate(lines):
             if line.startswith(DELIVERY_PREFIX) and line.endswith(DELIVERY_SUFFIX):
                 found.append(line[len(DELIVERY_PREFIX):-len(DELIVERY_SUFFIX)].strip())
