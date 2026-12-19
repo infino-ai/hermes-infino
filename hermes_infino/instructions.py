@@ -9,7 +9,7 @@ list. The text is taken from Hermes's own connection to the server, never
 restated here, so it is always the running server's.
 
 One note is the plugin's own (`note`), in each mode: the server writes its
-text from the one table it is set to, and what it cannot know from that table
+text from the tables' columns and cards, and what it cannot know from them
 is how this plugin lays out the others.
 """
 
@@ -33,17 +33,18 @@ logger = logging.getLogger(__name__)
 # The heading the instructions go under in the system prompt.
 HEADING = "## Infino tools"
 # The plugin's note, added after the server's text: what the server, which
-# writes its text from the one table it is set to (conversations), cannot say
-# of how this plugin lays out the others.
+# writes its text from the tables' columns and cards, cannot say of how this
+# plugin lays out its own.
 #
 # - Which tables have vectors. On this machine only `memory`, through the
-#   vectors beside it (local.VECTORS); in the cloud, the tables made with an
-#   embedding column (tables.ensure_all). On any other table a hybrid search
+#   vectors beside it (local.VECTORS); in the cloud, the plugin's tables made
+#   with an embedding column (tables.ensure_all), and any other table of the
+#   team database that has one, as its description shows: the note names no
+#   other table as without vectors. On any other table a hybrid search
 #   ranks by keyword alone and says so in its result, so the model is told
 #   where a search by meaning is one.
-# - What the two text columns of conversations hold. The launcher sets the
-#   one a search or count reads when a call names none (mcp_launch.PRIMARY_COLUMN);
-#   in the other tables the server picks it, by the column's name.
+# - What the two text columns of conversations hold, and that a search or
+#   count names the one it means: the server picks a column by its name.
 # - What a search hit carries: the searched column and _id, unless the call
 #   names `columns`, so the model is told which to name for a message's context.
 # - How conversations and traces join (session_id, turn_id), which the
@@ -60,9 +61,10 @@ LOCAL_VECTORS_NOTE = (
     "(infino_hybrid_search or infino_semantic_search)."
 )
 CLOUD_VECTORS_NOTE = (
-    "Signed in: memory, memory_history and skills have vectors where the account has embeddings; {transcripts}. "
-    "Only a table with vectors is searched by meaning (infino_hybrid_search or infino_semantic_search, naming the "
-    "table)."
+    "Signed in: of this plugin's tables, memory, memory_history and skills have vectors where the account has "
+    "embeddings; {transcripts}. Any other table of the database, such as a team's own mail, tickets or documents, "
+    "has them where infino_describe_table shows a vector column. A table with vectors is searched by meaning "
+    "(infino_hybrid_search or infino_semantic_search, naming the table)."
 )
 TRANSCRIPTS_EMBEDDED = ("conversations and traces have them too if they were made with INFINO_EMBED_TRANSCRIPTS on, "
                         "as it is now")
@@ -70,8 +72,8 @@ TRANSCRIPTS_KEYWORD_ONLY = "conversations and traces have none (INFINO_EMBED_TRA
 TABLES_NOTE = (
     "On a table without vectors infino_hybrid_search ranks by keyword alone, and its result says so (`ranking`).\n"
     "In conversations, `content` is what a person or the agent said and `tool_result` what a tool returned. "
-    "infino_find looks in both. A keyword search or count of conversations reads `content` unless it names column "
-    "\"tool_result\", for tool output. The other tables' text columns: `content` in memory and memory_history, "
+    "infino_find looks in both. A keyword search or count of conversations names its column: `content` for what was "
+    "said, \"tool_result\" for tool output. The other tables' text columns: `content` in memory and memory_history, "
     "`name` (the model or the tool) and `result` in traces, `description` and `content` in skills; name the one "
     "you mean.\n"
     "A search returns the column it searched and _id alone unless it names `columns`: in conversations add "
@@ -94,6 +96,25 @@ def note(local: bool, embed_transcripts: bool = False) -> str:
     return f"{vectors} {TABLES_NOTE}"
 
 
+def _live_connections() -> dict:
+    """Hermes's live MCP connections, by key.
+
+    Up to 0.23 its MCP client module keeps them as `_servers`. From 1.0 the
+    name the plugin imports (`tools.mcp_tool`, kept by Hermes's compat map)
+    is the connection module, which keeps them in the client's runtime store,
+    `_store.servers`. A client with neither is one this plugin does not know:
+    said loudly, since without the connection the model gets no instructions."""
+    servers = getattr(_mcp_tool, "_servers", None)
+    if servers is None:
+        servers = getattr(getattr(_mcp_tool, "_store", None), "servers", None)
+    if servers is None:
+        logger.warning("infino: Hermes's MCP client (%s) keeps its connections in neither `_servers` nor "
+                       "`_store.servers`; the Infino tools' instructions cannot be read for the system prompt",
+                       getattr(_mcp_tool, "__name__", _mcp_tool))
+        return {}
+    return servers
+
+
 def _connection(server_name: str):
     """Hermes's live connection to the named server, or None.
 
@@ -101,7 +122,7 @@ def _connection(server_name: str):
     (scope, name), not by name, so the key comes from Hermes's own resolver.
     When that misses (a prompt built outside the scope), the one connection
     of that name is used; with several, one per profile, none is guessed."""
-    servers = getattr(_mcp_tool, "_servers", {})
+    servers = _live_connections()
     key = server_name
     if _mcp_scope is not None:
         try:
