@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -637,6 +638,49 @@ def test_the_search_and_its_fallbacks_share_one_timeout(env, platform, monkeypat
     # With the triage pass the time runs out: no answer, the request goes as built.
     assert (out is None) is triage
     assert triage or text in ask_text(out, -1)
+
+
+def test_an_answer_that_trickles_in_does_not_hold_the_request_past_the_timeout(env, platform, monkeypatch):
+    """A socket's timeout bounds each read alone: an answer sent in pieces,
+    each within it, would hold the model call for all of them. The request
+    waits SEARCH_TIMEOUT_S of wall clock and goes as Hermes built it."""
+    keyword_conversations(platform, TEAM_DB, [found_row(4, "recordApplied writes the record after the load")])
+    monkeypatch.setattr(context, "SEARCH_TIMEOUT_S", 0.5)
+    platform.trickle_s = 0.15  # ten pieces: 1.5 s in all, none of them 0.5 s apart
+    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
+    start = time.monotonic()
+    assert engine.select_context(messages) is None
+    assert time.monotonic() - start < 0.8
+
+
+def test_one_search_runs_at_a_time(env, platform, monkeypatch):
+    """While a search left running has not ended, the next step does not
+    start another: it goes as Hermes built it. A compaction, which reads
+    and fills what the search does (_held), waits for it."""
+    monkeypatch.setattr(context, "SEARCH_TIMEOUT_S", 0.2)
+    release, searches = threading.Event(), []
+
+    def slow(query, session, messages=None, deadline=None):
+        searches.append(query)
+        release.wait(5)
+        return [ROW]
+
+    messages = request(results=30) + [{"role": "user", "content": "Where is recordApplied?"}]
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    engine._held = all_held
+    engine._search = slow
+    assert engine.select_context(messages) is None  # the first: past its time, left running
+    start = time.monotonic()
+    assert engine.select_context(messages) is None  # the next: none started while it runs
+    assert time.monotonic() - start < 0.1 and len(searches) == 1
+    threading.Timer(0.3, release.set).start()
+    engine.compress(messages)
+    assert not engine._searching.is_alive()  # compress waited for it
+    assert engine.select_context(messages) is not None and len(searches) == 2
 
 
 @pytest.mark.parametrize("how", ["personal profile", "personal search", "personal job's delivery"])
