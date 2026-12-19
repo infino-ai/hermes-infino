@@ -19,14 +19,38 @@ import logging
 
 from . import tables
 
-try:  # Hermes's MCP client: its live connections (`_servers`), and how it keys them.
-    from tools import mcp_tool as _mcp_tool
-except ImportError:  # pragma: no cover - only outside a Hermes install
-    _mcp_tool = None
-try:
-    from tools import mcp_tool_scope as _mcp_scope
-except ImportError:  # an older Hermes keys connections by name alone
-    _mcp_scope = None
+
+class _Hermes1Client:
+    """Hermes 1.0's MCP client, the `tools.mcp` package, as the module this
+    file reads: its live connections are `models._store.servers`, read when
+    asked, since connections come and go."""
+
+    def __init__(self, models):
+        self._models = models
+
+    @property
+    def _servers(self):
+        return self._models._store.servers
+
+
+try:  # Hermes 1.0 and later: one package, whose models keep the live connections and resolve their keys.
+    # Its tools.mcp_tool still imports, but that module's `_servers` is an empty
+    # dict the client no longer fills, so the package is tried first.
+    from tools.mcp import models as _mcp_models
+except ImportError:
+    _mcp_models = None
+if _mcp_models is not None and hasattr(_mcp_models, "_store"):
+    _mcp_tool = _Hermes1Client(_mcp_models)
+    _mcp_scope = _mcp_models
+else:
+    try:  # an earlier Hermes: its live connections (`_servers`), and how it keys them
+        from tools import mcp_tool as _mcp_tool
+    except ImportError:  # pragma: no cover - only outside a Hermes install
+        _mcp_tool = None
+    try:
+        from tools import mcp_tool_scope as _mcp_scope
+    except ImportError:  # an older Hermes keys connections by name alone
+        _mcp_scope = None
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +164,8 @@ def server_instructions(server_name: str) -> str:
     Hermes has no live connection to it (not configured, not started yet,
     or failed)."""
     if _mcp_tool is None:
+        logger.warning("infino: Hermes's MCP client was not found (neither tools.mcp_tool nor tools.mcp.models), "
+                       "so the Infino tools' instructions are not in the system prompt")
         return ""
     server = _connection(server_name)
     result = getattr(server, "initialize_result", None)
