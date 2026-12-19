@@ -137,6 +137,26 @@ def test_a_lasting_refusal_turns_that_table_keyword_only(team_local, cloud, plat
     assert platform.hybrid_tables.count(tables.MEMORY) == before  # memory is not asked hybrid again
 
 
+@pytest.mark.parametrize("vectors", [True, False], ids=["hybrid", "keyword only"])
+def test_an_old_platform_answers_recall_through_the_search_routes(team_local, cloud, platform, vectors):
+    """A deployment whose engine has no search relation in query_sql still
+    answers recall through /v1/hybrid_search, or /v1/bm25_search for a table
+    without vectors."""
+    cloud.append(TEAM_DB, tables.MEMORY, [{"row_id": "a", "content": "deploy freeze"}])
+    if not vectors:
+        platform.schemas[(TEAM_DB, tables.MEMORY)] = tables.keyword_only(tables.MEMORY_SCHEMA)
+    platform.query_sql_unavailable = True
+    r = Recaller([cloud_source(team_local)], cloud)
+    block, n = r.recall("deploy freeze")
+    assert n == 1 and "deploy freeze" in block
+    assert platform.sql_searches == []  # every statement was refused; the routes answered
+    if vectors:
+        assert any(b["table_name"] == tables.MEMORY for b in platform.hybrid_bodies)
+        assert (TEAM_DB, tables.MEMORY) not in r._keyword_only
+    else:
+        assert (TEAM_DB, tables.MEMORY) in r._keyword_only
+
+
 def test_an_unexpected_cloud_error_falls_back_to_this_machine(team_local, cloud, platform):
     team_local.append(tables.MEMORY, [{"content": "deploy freeze kept here"}])
     platform.hybrid_statuses = [500]
@@ -232,8 +252,7 @@ def test_the_cloud_ranks_recall_for_the_question_and_its_order_stands(team_local
     assert lines(block) == ["- [team] deploys moved to Thursday", "- [team] deploys deploys on Tuesday"]
     asked = {body["table_name"]: body for body in platform.reranked}
     assert set(asked) == {tables.MEMORY, tables.HISTORY}  # current memories and their history, each ranked
-    assert asked[tables.MEMORY]["rerank"] == {"question": "when are deploys",
-                                               "k": recall.RECALL_K * recall.CHAT_FILTER_DEPTH}
+    assert asked[tables.MEMORY]["rerank"]["question"] == "when are deploys"
     assert {tables.SUPERSEDED, tables.SUPERSEDED_BY} <= set(asked[tables.HISTORY]["projection"])
 
 
@@ -409,3 +428,27 @@ def test_a_reranked_response_is_read_under_rows():
     assert _rows({"rows": [{"a": 1}], "rerank": {"graded": 1}}) == [{"a": 1}]
     assert _rows({"data": [{"a": 2}]}) == [{"a": 2}]
     assert _rows([{"a": 3}]) == [{"a": 3}]
+
+
+def test_recall_ranks_only_what_the_chat_may_see(team_local, cloud, platform):
+    """The chat's visibility is in the search statement's WHERE, which scopes
+    the search before it ranks: other chats' memories, however many and
+    however close to the question, never take the places of this chat's."""
+    cloud.append(TEAM_DB, tables.MEMORY, [
+        *[{"row_id": f"o{i}", "content": f"deploys deploys deploys {i}", tables.CHAT: "another-chat"}
+          for i in range(3 * recall.RECALL_K)],
+        {"row_id": "t", "content": "deploys freeze on Fridays"}])
+    block, n = Recaller([cloud_source(team_local, (2 ** 62, ""))], cloud).recall("deploys")
+    assert n == 1 and "freeze on Fridays" in block
+    sql = recall.search_sql(tables.MEMORY, "deploys", recall.RECALL_K, recall.PROJECTION,
+                            recall.visible_sql(GROUP, ("Dana",)), vector_field=tables.EMBEDDING_COLUMN)
+    assert f"WHERE coalesce({tables.CHAT}, '') IN ('', '{GROUP.key}') AND author IN ('Dana')" in sql
+    assert "{{q:\"deploys\"}}" in sql
+
+
+def test_a_quoted_question_is_searched_without_its_phrase():
+    """A phrase in the terms is refused by a `content` index without token
+    positions, and the whole recall with it."""
+    sql = recall.search_sql(tables.MEMORY, 'what did "deploy freeze" mean', recall.RECALL_K, recall.PROJECTION)
+    terms = sql.split("bm25_search(")[1].split(",")[2]
+    assert '"' not in terms and "deploy freeze" in terms

@@ -58,6 +58,36 @@ def test_the_turns_end_writes_only_what_came_after(p, tmp_path):
     assert [r[1] for r in turn_rows(tmp_path)][-2:] == [4, 5]
 
 
+PARALLEL = {"content": "", "tool_calls": [{"id": "a", "function": {"name": "read_file", "arguments": "{}"}},
+                                          {"id": "b", "function": {"name": "search_files", "arguments": "{}"}}]}
+
+
+@pytest.mark.parametrize("reply_written", [False, True])
+@pytest.mark.parametrize("finished", [("a", "b"), ("b", "a")])
+def test_parallel_results_written_as_they_finish_are_written_once(p, tmp_path, finished, reply_written):
+    """Hermes runs a reply's calls at the same time and hands each result over
+    as it finishes, but keeps them in the history in call order: the turn's
+    end writes neither a result nor a reply again, whichever finished first."""
+    names = {"a": "read_file", "b": "search_files"}
+    live.on_turn_start(session_id="s1", turn_id="t1", user_message="review it")
+    live.on_reply(session_id="s1", turn_id="t1", assistant_message=PARALLEL)
+    for call in finished:
+        live.on_tool_result(session_id="s1", turn_id="t1", tool_name=names[call], tool_call_id=call,
+                            result=f"{call} text")
+    reply = {"role": "assistant", "content": "no findings"}
+    if reply_written:
+        live.on_reply(session_id="s1", turn_id="t1", assistant_message=reply)
+    messages = [{"role": "user", "content": "review it"}, {"role": "assistant", **PARALLEL},
+                {"role": "tool", "tool_call_id": "a", "content": "a text"},
+                {"role": "tool", "tool_call_id": "b", "content": "b text"}, reply]
+    p.sync_turn("review it", "no findings", session_id="s1", messages=messages)
+    p._drain()
+    rows = turn_rows(tmp_path)
+    assert [r[1] for r in rows] == [0, 1, 2, 3, 4]
+    assert sorted(r[4] for r in rows if r[2] == "tool") == ["a text", "b text"]
+    assert [r[3] for r in rows if r[2] == "assistant"] == ["read_file,search_files", "no findings"]
+
+
 def test_a_subagent_is_told_where_its_parents_work_is(p, tmp_path):
     run_until_the_tool()
     note = run_until_the_tool(session="child", parent="s1")

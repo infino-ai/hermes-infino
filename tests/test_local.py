@@ -3,6 +3,7 @@ mirror reads in, deletes, and local recall."""
 
 from __future__ import annotations
 
+import logging
 import json
 import time
 
@@ -171,6 +172,45 @@ def test_a_memory_found_both_ways_ranks_first(store):
     hits = store.search_memory("rollback rule", 3, PROJECTION)
     assert hits[0]["content"] == "rollback rule two percent"
     assert hits == sorted(hits, key=lambda h: -h["score"])
+
+
+def test_recall_searches_only_within_its_predicate(store):
+    """A predicate scopes the search before it ranks, both legs: rows outside
+    it never take the places of rows inside it."""
+    store.append(tables.MEMORY, [*[{"content": f"deploy freeze {i}", tables.CHAT: "other"} for i in range(8)],
+                                 {"content": "the deploy freeze is in December"}])
+    hits = store.search_memory("deploy freeze", 2, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('')")
+    assert [h["content"] for h in hits] == ["the deploy freeze is in December"]
+
+
+def test_the_vector_leg_ranks_only_within_the_predicate(store, caplog):
+    """A memory found by meaning alone is recalled within the predicate
+    however many nearer vectors rows outside it hold."""
+    caplog.set_level(logging.INFO, logger="hermes_infino.local")
+    embed.use(synonym_embed)
+    store.append(tables.MEMORY, [*[{"content": "automobile", tables.CHAT: "other"} for _ in range(24)],
+                                 {"content": "the automobile is parked downstairs"}])
+    hits = store.search_memory("car", 1, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('')")
+    assert "vector recall failed" not in caplog.text, caplog.text
+    assert [h["content"] for h in hits] == ["the automobile is parked downstairs"]
+    assert store.search_memory("car", 1, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('nobody')") == []
+
+
+def test_vector_widening_stops_when_a_chat_sees_no_memories(store, monkeypatch):
+    """A chat with no visible memories is not worth widening through the
+    whole vector table: the vector leg stops at its cap and returns nothing."""
+    embed.use(synonym_embed)
+    store.append(tables.MEMORY, [{"content": "automobile", tables.CHAT: "other"} for _ in range(100)])
+    searches = []
+    within = store._within
+
+    def count_within(db, row_ids, where):
+        searches.append(len(row_ids))
+        return within(db, row_ids, where)
+
+    monkeypatch.setattr(store, "_within", count_within)
+    assert store.search_memory("car", 1, PROJECTION, f"coalesce({tables.CHAT}, '') IN ('nobody')") == []
+    assert len(searches) == 3  # the first search and two widenings
 
 
 def test_recall_returns_at_most_k(store):

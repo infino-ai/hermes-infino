@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,11 @@ VERSION = "0.7.0"
 # `Python-urllib/3.x`, with a 403 before the platform sees the request.
 USER_AGENT = f"hermes-infino/{VERSION}"
 
+# Statuses a query_sql route answers when the deployment's engine or worker
+# cannot run the statement's search relation, placeholder or WHERE. The
+# search routes (/v1/hybrid_search, /v1/bm25_search) answer on those
+# deployments as they did before, and a caller falls back to them.
+QUERY_SQL_FALLBACK_STATUSES = (400, 404, 405, 501)
 # Seconds to wait for one HTTP request.
 REQUEST_TIMEOUT_S = 20.0
 # Statuses that mean "try the identical request again later": a busy table
@@ -356,10 +361,28 @@ class InfinoClient:
         }
         return _rows(self._request("POST", f"/v1/bm25_search/{_q(database)}", body=body, want_json=True))
 
-    def query_sql(self, database: str, sql: str) -> list[dict]:
-        return _rows(
-            self._request("POST", f"/v1/query_sql/{_q(database)}", body={"query": sql}, want_json=True)
-        )
+    def query_sql(self, database: str, sql: str, rerank: Optional[str] = None, k: int = 0) -> list[dict]:
+        """One SQL statement; `rerank` (the question) has the platform's triage
+        pass grade the statement's rows for it and keep the best `k`, as a
+        search's `rerank` does."""
+        return _rows(self._request("POST", f"/v1/query_sql/{_q(database)}",
+                                   body={"query": sql, **_rerank(rerank, k)}, want_json=True))
+
+    def query_sql_or_route(self, database: str, sql: str, *, rerank: Optional[str] = None, k: int = 0,
+                           route: Callable[[], list[dict]]) -> list[dict]:
+        """`query_sql`, or `route()` (the same search through the old search
+        route) when this deployment cannot run the statement: an engine older
+        than search relations in query_sql, or a worker that cannot grade
+        (`rerank`) with it. A route that cannot answer either raises its own
+        refusal, so a statement naming a missing field is not hidden.
+        """
+        try:
+            return self.query_sql(database, sql, rerank=rerank, k=k)
+        except InfinoError as e:
+            if e.status not in QUERY_SQL_FALLBACK_STATUSES or (rerank and rerank_unavailable(e)):
+                raise
+            logger.info("infino: query_sql refused (%s); using the search route", e)
+            return route()
 
     # -- transport -----------------------------------------------------------
 
