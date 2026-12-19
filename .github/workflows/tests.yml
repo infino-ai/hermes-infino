@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # The Hermes releases the README says the plugin is tested on.
-        hermes: [v0.22.6, v0.22.7, v0.23.0, v0.23.6, v1.0.6]
+        hermes: [v0.22.6, v0.22.7, v0.23.0, v0.23.6, v1.0.0, v1.0.6]
     steps:
       - name: Check out the plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
