@@ -10,7 +10,7 @@ Then start `hermes`, and [sign in](#sign-in) to share with your team.
 
 ## Why Infino
 
-We ran Hermes on a year of a company's email and Slack, 700,000 messages, with and without Infino. Same model, same questions, same data:
+Hermes agents can already search team and company data. The question is how fast, at what cost, and is context durable, auditable, or shareable? To illustrate how Infino helps, we ran Hermes on a year of a company's email and Slack, 700,000 messages, with and without Infino. Same model, same questions, same data:
 
 - **2.5× faster.** All 9 answers took 831 seconds with Infino and 2,099 without.
 - **Linked to its sources** in 7 of 9 answers with Infino. None did without it.
