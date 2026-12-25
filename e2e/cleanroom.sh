@@ -48,7 +48,7 @@ echo "node $NODE_BIN"
 
 step "2. the Infino tools (docs/install.md step 1)"
 cd "$CR/work"
-PATH=$NODE_BIN:$PATH npm install --prefix "$HH/infino-client" @infino-ai/mcp-server@0.28.0 >"$CR/npm-install.log" 2>&1
+PATH=$NODE_BIN:$PATH npm install --prefix "$HH/infino-client" @infino-ai/mcp-server@0.29.0 >"$CR/npm-install.log" 2>&1
 echo "npm install exit=$?"
 TOOLS=$HH/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js
 CLIENT=$HH/infino-client/node_modules/@infino-ai/mcp-server/dist/cli.js
