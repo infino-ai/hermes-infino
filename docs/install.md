@@ -14,7 +14,7 @@ You need:
 
 ```bash
 export PATH="$(ls -d ~/.hermes/tools/node-*/bin | head -n 1):$PATH"
-npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.26.0
+npm install --prefix ~/.hermes/infino-client @infino-ai/mcp-server@0.30.0
 ```
 
 This installs the server at `~/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js` and its commands, `chunk` among them, at `dist/cli.js` beside it.
