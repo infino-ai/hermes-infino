@@ -31,7 +31,7 @@ set -euo pipefail
 MIN_HERMES="0.22.6"
 TESTED_HERMES="1.0.6"
 MIN_NODE="22.19.0"
-MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.29.0"
+MCP_SERVER_PACKAGE="@infino-ai/mcp-server@0.30.0"
 # The package that cut long text into chunks before the server did.
 OLD_CHUNKER_PACKAGE="@infino-ai/code-context"
 # Disk the install needs: the plugin's Python dependencies (the engine,
