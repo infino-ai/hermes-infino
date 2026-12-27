@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import config, embed, privacy, recall, tables
+from . import config, embed, privacy, recall, table_context, tables
 from .builtin import ENTRY_DELIMITER, entry_of
 from .chats import CHATS_JOIN, UNATTRIBUTED
 from .client import InfinoClient
@@ -691,6 +691,15 @@ class Backend:
         # Recall is waited on by the turn: a short timeout and no retries.
         cloud = InfinoClient(s.api_key, s.url, timeout=recall.RECALL_TIMEOUT_S, retries=0)
         return recall.Recaller(sources, cloud, rank=s.rank_recall)
+
+    def table_context(self) -> Optional[table_context.TableContext]:
+        """The search of the team's own tables a turn starts with; None when
+        not signed in, since cards are the cloud's."""
+        s = self.settings
+        if self.mirror is None:
+            return None
+        return table_context.TableContext(
+            InfinoClient(s.api_key, s.url, timeout=table_context.BUDGET_S, retries=0), s.team_database)
 
     def search_personal(self, table: str, query: str, k: int) -> list[dict]:
         """The `k` best rows of one of the person's own tables for `query`, by

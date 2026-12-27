@@ -182,6 +182,13 @@ class InfinoClient:
             out = out.get("tables", out.get("data", []))
         return [t if isinstance(t, str) else t.get("name", "") for t in out or []]
 
+    def table_cards(self, database: str, names: list[str], question: str) -> dict:
+        """The cards of the tables of `names` that `question` needs, best
+        first, as text in `cards` (JSON): the search behind the Infino tools'
+        describe_columns."""
+        return self._request("GET", f"/v1/table_card/{_q(database)}",
+                             params={"tables": ",".join(names), "tier": "enriched", "question": question})
+
     # -- rows ----------------------------------------------------------------
 
     def append(self, database: str, table: str, rows: list[dict[str, Any]]) -> None:
