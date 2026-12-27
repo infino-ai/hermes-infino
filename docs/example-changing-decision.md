@@ -50,7 +50,7 @@ flowchart TB
   q --> s1 --> s2 --> s3 --> s4 --> s5 --> s6
 ```
 
-The Slack pause wasn't in the first results, because it never names Acme. Hermes found it in step 3, by reading what came after the withdrawal in date order:
+The hard one to find is the Slack pause, because it never names Acme. In step 3, Hermes read what came after the withdrawal in date order, and there it was:
 
 ```sql
 SELECT sent_at, sender_name, subject, substr(body,1,800) AS body, permalink

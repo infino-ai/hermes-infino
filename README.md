@@ -21,9 +21,10 @@ A deal is approved, legal withdraws the approval, a smaller pilot replaces it, a
 | Right answer | Yes | Yes | Yes |
 | Decisions linked to their source | 0 of 5 | 4 of 5 | **5 of 5** |
 | Time | 365 s | 85 s | **66 s** |
+| Tool calls | 11 | 14 | **6** |
 | Cost | $0.63 | $0.57 | **$0.52** |
 
-Same model, same question, same data, one run each. The pause never mentions Acme, so on Infino Cloud the first search missed it. Hermes found it by reading what came after the withdrawal, in date order. [The messages, the queries and the full setup](docs/example-changing-decision.md).
+Same model, same question, same data, one run each. The hard part is the pause: it's a Slack message that never mentions Acme, so looking for the name isn't enough. With Infino Cloud, Hermes followed the messages in date order, found it and linked all five decisions. [The messages, the queries and the full setup](docs/example-changing-decision.md).
 
 ### Investigating a security incident
 
