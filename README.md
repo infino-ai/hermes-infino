@@ -36,6 +36,8 @@ Same model, same question, same data, one run each. The pause never mentions Acm
 
 <sub>Cisco's scores are from its leaderboard, with its most recent models shown. Model cost uses Cisco's formula. Ours adds Infino's query charges, under one cent a question. Neither includes loading the logs, and Cisco's leaves out Splunk's license.</sub>
 
+[Run the benchmark yourself](benchmarks/sec-ace/README.md), or set up a blue team and a red team of Hermes agents that check each other through the same database.
+
 ## How it works
 
 ```mermaid
@@ -62,6 +64,7 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | --- | --- |
 | [How the plugin works](docs/how-it-works.md) | What it saves, recall before each turn, and the context engine for long sessions |
 | [Example: a decision that changes](docs/example-changing-decision.md) | The five messages, what Hermes did at each step, and its answer |
+| [Benchmark: Cisco's Sec-ACE](benchmarks/sec-ace/README.md) | Every step to run it yourself, from an empty machine to a score, with a blue team and red team option |
 | [Example: email and Slack](docs/example-email-and-slack.md) | The schema and the four queries Hermes ran over 700,000 messages |
 | [Results: email and Slack](docs/results.md) | Three questions over that mailbox, three runs each, with and without Infino |
 | [Example: code review](docs/example-code-review.md) | Two Hermes agents, a reviewer and a fixer, working through one team database |
