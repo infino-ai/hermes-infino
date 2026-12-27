@@ -14,8 +14,9 @@ instructions.py says how they are laid out.
 
 A search that fails or is late says so in the block, with the call that
 returns what is missing: a model that is not told answers as if there were no
-rules. An account without cards (the service answers 403 or 404) gets no
-block, as it gets no describe_columns.
+rules. There is no block when there is nothing to show: an account without
+cards (the service answers 403) is not asked again, and while none of the
+tables has a card yet (404) the next turn asks again.
 """
 
 from __future__ import annotations
@@ -45,8 +46,10 @@ QUESTION_CHARS = 3_000
 BUDGET_S = 7.0
 # Seconds a listing of the database's tables stands.
 TABLES_TTL_S = 300.0
-# What a service without cards answers.
-NO_CARDS_STATUSES = (403, 404)
+# What the service answers an account that has no cards.
+NOT_ENABLED = 403
+# What it answers while none of the tables asked about has a card yet.
+NO_CARD_YET = 404
 
 HEADING = "## Tables for this question (Infino)"
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
@@ -144,9 +147,12 @@ class TableContext:
         try:
             return search.result(timeout=max(0.0, deadline - time.monotonic()))
         except InfinoError as e:
-            if e.status in NO_CARDS_STATUSES:
-                logger.info("infino: %s has no table cards for this account (%s)", self._database, e.status)
+            if e.status == NOT_ENABLED:
+                logger.info("infino: this account has no table cards")
                 self._no_cards = True
+                return ""
+            if e.status == NO_CARD_YET:
+                logger.info("infino: none of the tables of %s has a card yet", self._database)
                 return ""
             logger.warning("infino: the search for the tables a message needs failed: %s", e)
         except Exception as e:

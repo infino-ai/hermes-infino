@@ -104,6 +104,14 @@ def test_an_account_without_cards_gets_no_block_and_is_not_asked_again(platform,
     assert team.start("and refunds?") is None
 
 
+def test_tables_without_a_card_yet_are_searched_again_the_next_turn(platform, team):
+    # The service answers 404 while none of the tables has been described.
+    platform.cards = (404, {"error": "no card for any of orders"})
+    assert asked(team, "what did we sell?") == ""
+    platform.cards = (200, {"cards": json.dumps(card("orders", CENTS))})
+    assert f"- {CENTS}" in asked(team, "and refunds?")
+
+
 def test_a_long_message_is_searched_by_its_start_and_its_end(platform, team):
     platform.cards = (200, {"cards": json.dumps(card("orders"))})
     asked(team, "first " + "x" * 9_000 + " last")
