@@ -10,13 +10,33 @@ Then start `hermes`, and [sign in](#sign-in) to share with your team.
 
 ## Why Infino
 
-Hermes agents can already search team and company data. The question is how fast, at what cost, and is context durable, auditable, or shareable? To illustrate how Infino helps, we ran Hermes on a year of a company's email and Slack, 700,000 messages, with and without Infino. Same model, same questions, same data:
+Hermes agents can already search team and company data. The question is how fast, at what cost, and whether you can check the answer.
 
-- **2.5× faster.** All 9 answers took 831 seconds with Infino and 2,099 without.
-- **Linked to its sources** in 7 of 9 answers with Infino. None did without it.
-- **Cheaper.** $5.55 for all 9 answers with Infino, $7.21 without.
+### Following a decision that changes
 
-Both got 9 of 9 right. Without Infino, Hermes wrote Python on every run to read 726,000 files and build its own index. With Infino, the data was already indexed, so it just ran search and SQL. [Full results and test setup](docs/results.md).
+A deal is approved, legal withdraws the approval, a smaller pilot replaces it, and the pilot is paused in Slack. Then someone forwards the original approval, and it looks like the deal is on. We put those five messages into a mailbox of 700,000 and asked Hermes: *"Where do we stand with Acme, and can we move forward?"*
+
+| | Hermes on raw files | With Infino, self-hosted | With Infino Cloud |
+| --- | ---: | ---: | ---: |
+| Right answer | Yes | Yes | Yes |
+| Decisions linked to their source | 0 of 5 | 4 of 5 | **5 of 5** |
+| Time | 365 s | 85 s | **66 s** |
+| Cost | $0.63 | $0.57 | **$0.52** |
+
+Same model, same question, same data, one run each. The pause never mentions Acme, so on Infino Cloud the first search missed it. Hermes found it by reading what came after the withdrawal, in date order. [The messages, the queries and the full setup](docs/example-changing-decision.md).
+
+### Investigating a security incident
+
+[Sec-ACE](https://cisco-foundation-ai.github.io/sec-ace/) is Cisco's open benchmark for AI security agents. In its defense part, an agent gets the logs, network traffic or emails from an incident and answers questions about it. Hermes with Infino Cloud got **86.8%** of the 325 questions right. Cisco's best result is 76.6%, on the same model.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sec-ace-dark.svg">
+  <img alt="Accuracy against cost per question on the 325 defense questions of Cisco's Sec-ACE. Hermes with Infino gets 86.8% at $0.17 a question. Cisco's agent gets 76.6% at $0.12 on Opus 5.5, and less on every other model." src="docs/images/sec-ace-light.svg">
+</picture>
+
+<sub>Cisco's scores are from its leaderboard, with its most recent models shown. Model cost uses Cisco's formula. Ours adds Infino's query charges, under one cent a question. Neither includes loading the logs, and Cisco's leaves out Splunk's license.</sub>
+
+[Run the benchmark yourself](benchmarks/sec-ace/README.md), or set up a blue team and a red team of Hermes agents that check each other through the same database.
 
 ## How it works
 
@@ -43,7 +63,10 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | | |
 | --- | --- |
 | [How the plugin works](docs/how-it-works.md) | What it saves, recall before each turn, and the context engine for long sessions |
+| [Example: a decision that changes](docs/example-changing-decision.md) | The five messages, what Hermes did at each step, and its answer |
+| [Benchmark: Cisco's Sec-ACE](benchmarks/sec-ace/README.md) | Every step to run it yourself, from an empty machine to a score, with a blue team and red team option |
 | [Example: email and Slack](docs/example-email-and-slack.md) | The schema and the four queries Hermes ran over 700,000 messages |
+| [Results: email and Slack](docs/results.md) | Three questions over that mailbox, three runs each, with and without Infino |
 | [Example: code review](docs/example-code-review.md) | Two Hermes agents, a reviewer and a fixer, working through one team database |
 | [Loading data](docs/loading-data.md) | Company data in four steps and one `hydrate` call |
 | [The context layer](docs/context-layer.md) | The chunks, embeddings, indexes and table descriptions Infino builds for every table |

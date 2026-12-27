@@ -1,0 +1,42 @@
+"""Score a run with Cisco's own grader.
+
+    python 5_grade.py my-run [--agent red] [--missed]
+"""
+import argparse, collections, importlib, json, os, statistics, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, f"{HERE}/data/sec-ace"]
+grade_one = importlib.import_module("infra.scoring.multi_question")._grade_one_question
+runner = importlib.import_module("4_run")
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("run")
+p.add_argument("--agent", default="blue", choices=["blue", "red"])
+p.add_argument("--missed", action="store_true", help="also list the questions it got wrong")
+args = p.parse_args()
+
+parts = {q["id"]: q["part"] for q in json.load(open(f"{HERE}/data/questions.json"))}
+right, asked, seconds, missed = collections.Counter(), collections.Counter(), [], []
+for key in json.load(open(f"{HERE}/data/key.json")):
+    folder = f"{HERE}/runs/{args.run}/{key['id']}/{args.agent}"
+    if not os.path.exists(f"{folder}/exit_code.txt"):
+        continue
+    answer = runner.final_answer(folder)
+    correct = grade_one(key, answer, {"_challenge_dir": f"{HERE}/data/{key['env']}"})[0]
+    if correct is None:  # Cisco leaves out a question whose own key is broken
+        continue
+    asked[parts[key["id"]]] += 1
+    right[parts[key["id"]]] += bool(correct)
+    seconds.append(int(runner.read(f"{folder}/seconds.txt") or 0))
+    if not correct:
+        missed.append((key["id"], answer, key.get("answer")))
+
+if not asked:
+    raise SystemExit(f"no answers from the {args.agent} team in runs/{args.run}")
+print(f"{sum(right.values())} of {sum(asked.values())} right, {100 * sum(right.values()) / sum(asked.values()):.1f}%")
+for part, n in asked.items():
+    print(f"  {part}: {right[part]} of {n}")
+print(f"  median time: {statistics.median(seconds):.0f} seconds")
+if args.missed:
+    for id, answer, expected in missed:
+        print(f"  {id}: answered {answer[:80]!r}, expected {str(expected)[:80]!r}")
