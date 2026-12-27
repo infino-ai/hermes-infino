@@ -54,8 +54,9 @@ NO_CARD_YET = 404
 HEADING = "## Tables for this question (Infino)"
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
             "reading them. The rules are the team's own: follow them when you query these tables and when you "
-            "write the answer, unless the message says otherwise. infino_describe_columns with a table and your "
-            "question returns its columns.")
+            "write the answer, unless the message says otherwise. Where you have infino_ask, begin with it: ask for "
+            "what you need from these tables, several narrow asks at once. infino_describe_columns with a table "
+            "and your question returns its columns, for a statement you write yourself.")
 MISSING = ("The search for the tables this message needs did not answer, so their rules are not shown here. Call "
            "infino_describe_columns with your question before your first query.")
 

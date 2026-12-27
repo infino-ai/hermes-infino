@@ -117,3 +117,9 @@ def test_a_long_message_is_searched_by_its_start_and_its_end(platform, team):
     asked(team, "first " + "x" * 9_000 + " last")
     question = platform.card_questions[0]["question"]
     assert question.startswith("first") and question.endswith("last") and len(question) <= table_context.QUESTION_CHARS + 1
+
+
+def test_the_block_sends_the_model_to_ask_before_the_columns():
+    """The server's instructions say ask first; the block, read after them, says the same."""
+    block = render([card("orders")])
+    assert -1 < block.index("infino_ask") < block.index("infino_describe_columns")
