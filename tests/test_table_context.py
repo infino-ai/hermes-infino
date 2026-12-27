@@ -74,8 +74,17 @@ def test_only_the_best_tables_are_shown():
 
 def test_rules_that_do_not_fit_are_named():
     block = render([card("orders", *(f"{i} " + "x" * 900 for i in range(20)))])
-    assert len(block) < table_context.MAX_CHARS + 1_000
+    assert len(block) <= table_context.MAX_CHARS
     assert "More rules did not fit" in block and "(orders)" in block
+
+
+@pytest.mark.parametrize("size", [100, 450, 900, 2_000])
+def test_the_whole_block_fits_its_budget(size):
+    # The heading, the preamble and the line naming what was cut count too.
+    names = ("orders", "refunds", "customers")
+    block = render([card(t, *(f"{t} {i} " + "x" * size for i in range(40))) for t in names])
+    assert len(block) <= table_context.MAX_CHARS
+    assert "More rules did not fit" in block and "customers)" in block
 
 
 def test_a_late_search_says_the_rules_are_missing(platform, team, monkeypatch):

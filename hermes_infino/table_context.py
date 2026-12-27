@@ -87,17 +87,21 @@ def render(cards: list[dict[str, Any]]) -> str:
             of_rule.setdefault(" ".join(str(rule).split()), []).append(card["table"])
     if of_rule:
         lines.append("Rules:")
-    used, cut = sum(map(len, lines)), []
+    # The heading, the preamble, each line's newline and room for the line
+    # naming what was cut all count against the budget.
+    more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
+    reserve = len(more.format(", ".join(c["table"] for c in cards)))
+    used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
     for rule, named in of_rule.items():
         scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
         line = f"- {scope}{rule}"
-        if used + len(line) > MAX_CHARS:
+        if used + len(line) + 1 + reserve > MAX_CHARS:
             cut += [t for t in named if t not in cut]
             continue
         lines.append(line)
-        used += len(line)
+        used += len(line) + 1
     if cut:
-        lines.append(f"More rules did not fit: call infino_describe_columns with the table for all of them ({', '.join(cut)}).")
+        lines.append(more.format(", ".join(cut)))
     return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
 
 
