@@ -11,7 +11,7 @@ from hermes_infino import table_context, tables
 from hermes_infino.client import InfinoClient
 from hermes_infino.table_context import TableContext, render
 
-from .helpers import TEAM_DB
+from .helpers import TEAM_DB, end_session, make_manager
 
 CENTS = "Amounts are in cents."
 
@@ -39,6 +39,19 @@ def test_a_message_brings_its_tables_and_their_rules(platform, team):
     # Only the team's own tables are searched, for the message.
     assert platform.card_questions[0]["tables"] == "orders"
     assert platform.card_questions[0]["question"] == "what did we sell?"
+
+
+def test_a_turn_starts_with_its_tables_beside_what_it_recalls(env, platform, tmp_path):
+    mgr, provider = make_manager(tmp_path)
+    InfinoClient("k", platform.url, retries=0).ensure_table(TEAM_DB, "orders", [{"name": "id", "type": "i64"}], {})
+    platform.cards = (200, {"cards": json.dumps(card("orders", CENTS))})
+    mgr.handle_tool_call("infino_remember", {"content": "the orders export runs at noon"})
+    provider._drain()
+    found = provider.prefetch("when do orders export?")
+    assert table_context.HEADING in found and f"- {CENTS}" in found
+    assert "the orders export runs at noon" in found
+    assert found.index(table_context.HEADING) < found.index("the orders export runs at noon")
+    end_session(provider)
 
 
 def test_a_database_of_the_plugins_tables_alone_is_not_searched(platform):
