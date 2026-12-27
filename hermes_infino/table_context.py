@@ -1,0 +1,160 @@
+"""The team's tables a question needs, put in front of the model before its first call.
+
+A table's card says what its rows are and carries the rules for reading it:
+what the data cannot say about itself, such as how rows are counted or how a
+value is written in an answer. The model gets a card only by asking for one,
+and a question that names its table, or looks easy, is answered without
+asking. So a turn's recall also searches the team database's own tables for
+the turn's message, with the search behind `infino_describe_columns`, and the
+block says, for the best few, what a row is and the rules.
+
+Columns are not in the block: `infino_describe_columns` returns those the
+question needs. The plugin's own tables (tables.py) are not searched, since
+instructions.py says how they are laid out.
+
+A search that fails or is late says so in the block, with the call that
+returns what is missing: a model that is not told answers as if there were no
+rules. There is no block when there is nothing to show: an account without
+cards (the service answers 403) is not asked again, and while none of the
+tables has a card yet (404) the next turn asks again.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional
+
+from . import tables
+from .client import InfinoClient, InfinoError
+
+logger = logging.getLogger(__name__)
+
+# The most tables the block describes, best first.
+TABLES_SHOWN = 3
+# The character budget the block is packed into.
+MAX_CHARS = 8_000
+# Characters of a table's own description.
+ABOUT_CHARS = 300
+# Characters of the message searched with: its start and its end, since a long
+# message may name its table in either.
+QUESTION_CHARS = 3_000
+# Seconds the search gets, from the turn's start: under Hermes's 8 s prefetch
+# timeout, past which it would drop the memories too.
+BUDGET_S = 7.0
+# Seconds a listing of the database's tables stands.
+TABLES_TTL_S = 300.0
+# What the service answers an account that has no cards.
+NOT_ENABLED = 403
+# What it answers while none of the tables asked about has a card yet.
+NO_CARD_YET = 404
+
+HEADING = "## Tables for this question (Infino)"
+PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
+            "reading them. The rules are the team's own: follow them when you query these tables and when you "
+            "write the answer, unless the message says otherwise. infino_describe_columns with a table and your "
+            "question returns its columns.")
+MISSING = ("The search for the tables this message needs did not answer, so their rules are not shown here. Call "
+           "infino_describe_columns with your question before your first query.")
+
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="infino-tables")
+
+
+def _searched(message: str) -> str:
+    if len(message) <= QUESTION_CHARS:
+        return message
+    half = QUESTION_CHARS // 2
+    return f"{message[:half]}\n{message[-half:]}"
+
+
+def _clip(text: str, chars: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= chars else text[:chars].rstrip() + "…"
+
+
+def render(cards: list[dict[str, Any]]) -> str:
+    """The block for `cards`, best first; empty when there are none. A rule
+    several tables share is given once, naming them. What does not fit is
+    named, never left out in silence."""
+    cards = [c for c in cards if c.get("table")][:TABLES_SHOWN]
+    if not cards:
+        return ""
+    lines, of_rule = [], {}
+    for card in cards:
+        source = card.get("data_source") or {}
+        about = _clip(str(source.get("context") or source.get("description") or ""), ABOUT_CHARS)
+        lines.append(f"- `{card['table']}`" + (f": {about}" if about else ""))
+        for rule in source.get("rules") or []:
+            of_rule.setdefault(" ".join(str(rule).split()), []).append(card["table"])
+    if of_rule:
+        lines.append("Rules:")
+    # The heading, the preamble, each line's newline and room for the line
+    # naming what was cut all count against the budget.
+    more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
+    reserve = len(more.format(", ".join(c["table"] for c in cards)))
+    used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
+    for rule, named in of_rule.items():
+        scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
+        line = f"- {scope}{rule}"
+        if used + len(line) + 1 + reserve > MAX_CHARS:
+            cut += [t for t in named if t not in cut]
+            continue
+        lines.append(line)
+        used += len(line) + 1
+    if cut:
+        lines.append(more.format(", ".join(cut)))
+    return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
+
+
+class TableContext:
+    """Searches one team database's tables for a turn's message."""
+
+    def __init__(self, cloud: InfinoClient, database: str) -> None:
+        self._cloud = cloud
+        self._database = database
+        self._names: Optional[list[str]] = None
+        self._listed_at = 0.0
+        self._no_cards = False  # the service said it has none for this account
+
+    def _own_tables(self) -> list[str]:
+        if self._names is None or time.monotonic() - self._listed_at > TABLES_TTL_S:
+            plugins = {*tables.ALL, *tables.CLOUD_ONLY}
+            self._names = [t for t in self._cloud.list_tables(self._database) if t and t not in plugins]
+            self._listed_at = time.monotonic()
+        return self._names
+
+    def _search(self, message: str) -> str:
+        names = self._own_tables()
+        if not names:
+            return ""
+        answer = self._cloud.table_cards(self._database, names, _searched(message))
+        cards = json.loads(answer["cards"])
+        # One card alone comes as itself, several as a list.
+        return render(cards["tables"] if "tables" in cards else [cards])
+
+    def start(self, message: str):
+        """Begin the search; `finish` waits for it, so memory is recalled meanwhile."""
+        if self._no_cards:
+            return None
+        return _pool.submit(self._search, message), time.monotonic() + BUDGET_S
+
+    def finish(self, started) -> str:
+        if started is None:
+            return ""
+        search, deadline = started
+        try:
+            return search.result(timeout=max(0.0, deadline - time.monotonic()))
+        except InfinoError as e:
+            if e.status == NOT_ENABLED:
+                logger.info("infino: this account has no table cards")
+                self._no_cards = True
+                return ""
+            if e.status == NO_CARD_YET:
+                logger.info("infino: none of the tables of %s has a card yet", self._database)
+                return ""
+            logger.warning("infino: the search for the tables a message needs failed: %s", e)
+        except Exception as e:
+            logger.warning("infino: the search for the tables a message needs did not answer: %s", e or "timed out")
+        return f"{HEADING}\n{MISSING}"

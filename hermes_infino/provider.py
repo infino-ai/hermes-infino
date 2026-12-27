@@ -77,7 +77,7 @@ from typing import Any, Optional
 
 from agent.memory_provider import MemoryProvider, RecallStatus, spawn_context_thread
 
-from . import backend, builtin, chats, config, instructions, privacy, recall, skills, tables
+from . import backend, builtin, chats, config, instructions, privacy, recall, skills, table_context, tables
 from .chats import CHATS_JOIN
 from .traces import note_identity, scrub, turn_id_for, write_buffered
 
@@ -413,6 +413,7 @@ class InfinoMemoryProvider(MemoryProvider):
         self._settings: Optional[config.Settings] = None
         self._backend: Optional[backend.Backend] = None
         self._recaller: Optional[recall.Recaller] = None
+        self._table_context: Optional[table_context.TableContext] = None
         self._checked_at = 0.0
         self._ready = threading.Event()        # the local tables exist: writes may go
         self._caught_up = threading.Event()    # the start's cloud (or model) work is done
@@ -588,6 +589,7 @@ class InfinoMemoryProvider(MemoryProvider):
         self._settings = settings
         self._backend = backend.for_settings(settings)
         self._recaller = self._backend.recaller()
+        self._table_context = self._backend.table_context()
         self._checked_at = time.monotonic()
 
     def _ensure_tables(self) -> None:
@@ -884,10 +886,12 @@ class InfinoMemoryProvider(MemoryProvider):
         self._refresh_settings()
         if not self._recaller or not query.strip():
             return ""
+        searched = self._table_context.start(query) if self._table_context else None
         block, count = self._recaller.recall(query, self._chat(), self._people())
         if count:
             self._last_recall = RecallStatus(provider_label="Infino", count=count)
-        return block
+        found = self._table_context.finish(searched) if self._table_context else ""
+        return "\n\n".join(part for part in (found, block) if part)
 
     def recall_status(self) -> Optional[RecallStatus]:
         return self._last_recall

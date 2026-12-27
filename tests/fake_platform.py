@@ -103,6 +103,8 @@ class FakePlatform:
         self.uploads: dict[str, bytes] = {}
         self.loads: list[tuple[str, str, int]] = []
         self.load_records: dict[tuple[str, str], dict] = {}
+        self.cards = None              # (status, body) of the table_card route; None: no such route
+        self.card_questions: list[dict] = []  # what it was asked
         self.no_loads = False          # the uploads route answers 404 (a platform with no load jobs)
         self.upload_status = None      # opening an upload answers this status (400: one not taken from here)
         self.start_status = None       # starting a load answers this status
@@ -207,6 +209,9 @@ class FakePlatform:
                         self._send(200, [{"name": n} for n in fake.databases if fake.key_reaches(key, n)])
                     elif parts[:2] == ["v1", "hydrate"] and len(parts) == 3:
                         self._send(*fake._load_record(urllib.parse.unquote(parts[2]), params["table"]))
+                    elif parts[:2] == ["v1", "table_card"] and len(parts) == 3 and fake.cards is not None:
+                        fake.card_questions.append(params)
+                        self._send(*fake.cards)
                     else:
                         self._send(404, {"error": "no route"})
 
