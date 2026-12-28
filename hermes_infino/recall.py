@@ -11,7 +11,7 @@ has no cloud database (personal memory without a personal database), the
 local database answers alone. Without an account the local databases are the
 only sources (hybrid, the question embedded on this machine).
 
-Signed in, and only where the person turned it on (INFINO_RANK_RECALL), the
+Signed in, unless the profile turns it off (INFINO_RANK_RECALL=off), the
 cloud also ranks: beside each source's plain search runs the same search
 with `rerank`, which has the platform's triage pass (the grader
 the ask loop ranks tables, columns and rows with) read a wider pool of
