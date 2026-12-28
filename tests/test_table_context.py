@@ -134,6 +134,8 @@ def test_each_tables_columns_follow_its_rules():
     assert "Columns of `policies`: `id` (text): The document's id; `chunk` (int): Order of the part in its document; " \
            "`emb` (vector of title, content)" in block
     assert block.index("Group rows by id") < block.index("Columns of `policies`")
+    # Every column fits, so there is no call to name.
+    assert "infino_describe_columns" not in block
 
 
 def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
@@ -150,4 +152,17 @@ def test_the_block_with_columns_fits_its_budget(size):
     cols = [{"name": f"col{i}", "type": "Int64", "description": "y" * size} for i in range(60)]
     block = render([with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names])
     assert len(block) <= table_context.MAX_CHARS
+
+
+@pytest.mark.parametrize("size", [100, 300, 900, 2_000])
+def test_a_table_whose_columns_do_not_fit_still_names_the_call(size):
+    # The rules fill the budget, so some tables have room for no column at
+    # all: each still names the call that lists its columns.
+    names = [f"t{i}" for i in range(table_context.TABLES_SHOWN)]
+    cols = [{"name": f"col{i}", "type": "Int64", "description": "y" * size} for i in range(60)]
+    block = render([with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names])
+    assert len(block) <= table_context.MAX_CHARS
+    for t in names:
+        assert f"Columns of `{t}`" in block
+        assert f"infino_describe_columns with table `{t}` and your question." in block
 

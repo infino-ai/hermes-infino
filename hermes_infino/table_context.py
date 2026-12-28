@@ -94,24 +94,29 @@ def render(cards: list[dict[str, Any]]) -> str:
             of_rule.setdefault(" ".join(str(rule).split()), []).append(card["table"])
     if of_rule:
         lines.append("Rules:")
-    # The heading, the preamble, each line's newline and room for the line
-    # naming what was cut all count against the budget.
+    # The heading, the preamble, each line's newline and room for the lines
+    # naming what was cut all count against the budget. A table whose columns
+    # do not fit keeps the line naming the call that lists them.
     more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
-    reserve = len(more.format(", ".join(c["table"] for c in cards)))
+    entries = [_column_entries(card) for card in cards]
+    kept = [_columns_fallback(card, entries[i]) for i, card in enumerate(cards)]
+    reserve = (len(more.format(", ".join(c["table"] for c in cards))) + 1
+               + sum(len(line) + 1 for line in kept if line))
     used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
     for rule, named in of_rule.items():
         scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
         line = f"- {scope}{rule}"
         if used + len(line) + 1 + reserve > MAX_CHARS:
-            cut += [t for t in named if t not in cut]
+            cut += [t for t in dict.fromkeys(named) if t not in cut]
             continue
         lines.append(line)
         used += len(line) + 1
     if cut:
         lines.append(more.format(", ".join(cut)))
         used += len(lines[-1]) + 1
-    for card in cards:
-        line, used = _columns_line(card, MAX_CHARS - used)
+    for i, card in enumerate(cards):
+        after = sum(len(line) + 1 for line in kept[i + 1:] if line)
+        line, used = _columns_line(card, MAX_CHARS - used, after)
         if line:
             lines.append(line)
     return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
@@ -127,12 +132,8 @@ def _short_type(kind: str) -> str:
     return kind
 
 
-def _columns_line(card: dict[str, Any], room: int) -> tuple[str, int]:
-    """The line listing `card`'s columns in the order the card gives them
-    (the question's first), within `room` characters, and the budget used
-    after it. A vector column is named by what it embeds. Columns that do not
-    fit are counted, with the call that lists them."""
-    table = card["table"]
+def _column_entries(card: dict[str, Any]) -> list[str]:
+    """The card's columns as the block names them, in the card's order."""
     entries = []
     for column in card.get("schema") or []:
         name = column.get("name")
@@ -145,22 +146,47 @@ def _columns_line(card: dict[str, Any], room: int) -> tuple[str, int]:
             continue
         about = _clip(str(column.get("description") or ""), COLUMN_CHARS)
         entries.append(f"`{name}` ({_short_type(kind)})" + (f": {about}" if about else ""))
+    return entries
+
+
+def _columns_tail(table: str) -> str:
+    return "... {} more: infino_describe_columns with table `" + table + "` and your question."
+
+
+def _columns_fallback(card: dict[str, Any], entries: list[str]) -> str:
+    """The line a table keeps when none of its columns fits: the call that
+    lists them, so they are named as missing, never dropped in silence."""
+    if not entries:
+        return ""
+    return f"Columns of `{card['table']}`: " + _columns_tail(card["table"]).format(len(entries))
+
+
+def _columns_line(card: dict[str, Any], room: int, reserve: int = 0) -> tuple[str, int]:
+    """The line listing `card`'s columns in the order the card gives them
+    (the question's first), within `room` characters, and the budget used
+    after it. A vector column is named by what it embeds. Columns that do not
+    fit are counted, with the call that lists them; `reserve` characters stay
+    free after the line for the tables that follow."""
+    table = card["table"]
+    entries = _column_entries(card)
     if not entries:
         return "", MAX_CHARS - room
     head = f"Columns of `{table}`: "
-    tail = " ... {} more: infino_describe_columns with table `" + table + "` and your question."
+    tail = _columns_tail(table)
     shown: list[str] = []
     for i, entry in enumerate(entries):
         rest = len(entries) - i - 1
-        needed = len(head) + len("; ".join(shown + [entry])) + (len(tail.format(rest)) if rest else 0) + 1
-        if needed > room:
+        needed = (len(head) + len("; ".join(shown + [entry]))
+                  + (len(tail.format(rest)) + 1 if rest else 0) + 1)
+        if needed + reserve > room:
             break
         shown.append(entry)
     if not shown:
-        return "", MAX_CHARS - room
-    line = head + "; ".join(shown)
-    if len(shown) < len(entries):
-        line += tail.format(len(entries) - len(shown))
+        line = _columns_fallback(card, entries)
+    else:
+        line = head + "; ".join(shown)
+        if len(shown) < len(entries):
+            line += " " + tail.format(len(entries) - len(shown))
     return line, MAX_CHARS - room + len(line) + 1
 
 
