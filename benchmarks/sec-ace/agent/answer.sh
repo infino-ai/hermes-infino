@@ -12,7 +12,7 @@ touch $H/.env && chmod 600 $H/.env
 grep -q '^INFINO_API_KEY=' $H/.env || printf 'INFINO_API_KEY=%s\n' "$INFINO_API_KEY" >> $H/.env
 unset INFINO_API_KEY
 
-cd ~/work   # its AGENTS.md is the notes about the data
+cd ~/work
 log=$H/logs/mcp-stderr.log
 before=$(stat -c %s $log 2>/dev/null || echo 0)
 start=$(date +%s)

@@ -55,7 +55,7 @@ def ask(run, question, agent, model, text):
     with starting:  # a few seconds apart
         time.sleep(3)
     subprocess.run([ENGINE, "run", "--rm", "--init", "--memory", "4g", *network(), "-v", f"{folder}:/out",
-                    "-v", f"{HERE}/context/README.md:/home/agent/work/AGENTS.md:ro", "-e", f"MODEL={model}",
+                    "-e", f"MODEL={model}",
                     "-e", f"AUTHOR={agent}", "-e", f"DATABASE={DATABASE}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
                     "-e", "OPENROUTER_API_KEY", IMAGE, "bash", "/home/agent/answer.sh"],
                    stdout=open(f"{folder}/container.log", "w"), stderr=subprocess.STDOUT)

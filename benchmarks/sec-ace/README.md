@@ -109,7 +109,7 @@ python 5_grade.py my-run --missed     # also list the wrong answers
 - **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes any other OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`.
 - **The question** is Cisco's wording. The one change is where the logs are: in Infino, instead of in Splunk or a file.
 - **No looking things up.** The agent has no web tools, and its container can only find the model and Infino. The answers never go into the container or into Infino.
-- **Notes about the data.** [The notes](context/README.md) say how to read the logs, the way a security team would document its own. Infino reads each table's part from the README in its folder, and Hermes reads the whole page as its `AGENTS.md`. They say nothing about any particular question. Edit them, then prepare and load again, to see what they change.
+- **Notes about the data.** [The notes](context/README.md) say how to read the logs, the way a security team would document its own. The prepare step writes each table's part into the README in its folder, and Infino reads it from there. They say nothing about any particular question. Edit them, then prepare and load again, to see what they change.
 - **Memory.** The plugin saves each session to the database, so later agents can search it. Load into a new database before a second full run, or it starts with the first run's sessions.
 
 ## Set up a blue team and a red team
