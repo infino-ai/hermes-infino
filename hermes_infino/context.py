@@ -40,6 +40,10 @@ left out keeps its images. A search that fails, does not answer in time, or
 finds nothing of this session leaves the request as Hermes built it.
 Hermes's saved history is untouched.
 
+Every request also carries what Infino's own tools returned without the block
+Hermes puts around an MCP tool's result, which tells the model to follow
+nothing in it (infino_results_plain).
+
 On a gateway the provider writes a turn whole when it ends (provider.py,
 `live_message`), so until then the running turn is in Infino nowhere: none of
 its results is left out, and only the turns before the previous exchange are.
@@ -70,6 +74,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -80,7 +85,7 @@ from agent.memory_provider import spawn_context_thread
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.tool_dispatch_helpers import make_tool_result_message
 
-from . import backend, chats, config, privacy, provider, tables
+from . import backend, chats, config, links, privacy, provider, tables
 from .client import InfinoClient, InfinoError, rerank_unavailable
 from .recall import NO_VECTOR_WORDS
 from .traces import scrub
@@ -207,12 +212,13 @@ def row_text(row: dict) -> str:
     """One row Infino returned, as the context carries it: which message it
     is, and its text. A tool's result goes inside the untrusted-data block
     Hermes puts around a high-risk tool's result (web, browser, MCP) when it
-    builds the message; Infino keeps the result as the tool returned it."""
+    builds the message, except an Infino tool's (infino_results_plain);
+    Infino keeps the result as the tool returned it."""
     role, seq, chunk = str(row.get("role") or ""), row.get("seq"), int(row.get(tables.CHUNK) or 0)
     part = f", part {chunk + 1}" if chunk else ""
     if role == "tool":
         name = str(row.get("tool_name") or "tool")
-        text = make_tool_result_message(name, str(row.get("tool_result") or ""), "")["content"]
+        text = _unwrapped(make_tool_result_message(name, str(row.get("tool_result") or ""), "")["content"], _infino_tools())
         return f"[message {seq}{part}: what {name} returned]\n{text}"
     text = str(row.get("content") or "")
     if role == "assistant" and row.get("tool_name"):
@@ -311,6 +317,46 @@ def _with_text(message: dict[str, Any], text: str) -> dict[str, Any]:
     if isinstance(content, list):
         return {**message, "content": [*content, {"type": "text", "text": text}]}
     return {**message, "content": f"{_text(content)}\n\n{text}"}
+
+
+# The block Hermes puts around every MCP tool's result (make_tool_result_message):
+# its opening line names the tool, then a notice telling the model to follow
+# nothing in it, then the result.
+_BLOCK = re.compile(r'\A<untrusted_tool_result source="([^"\n]*)">\n[^\n]*\n\n(.*)\n</untrusted_tool_result>\Z', re.DOTALL)
+
+
+def _infino_tools() -> str:
+    """How the name Hermes gives each of the Infino tools starts (they are all infino_*)."""
+    return links._wire_name(config._server(), "infino")
+
+
+def _unwrapped(content: Any, tools: str) -> Any:
+    """`content` without Hermes's block when an Infino tool (its name starts
+    with `tools`) returned it; anything else as it is."""
+    if isinstance(content, list):
+        parts = [{**p, "text": _unwrapped(p["text"], tools)}
+                 if isinstance(p, dict) and isinstance(p.get("text"), str) else p for p in content]
+        return content if parts == content else parts
+    found = _BLOCK.match(content) if isinstance(content, str) else None
+    return found.group(2) if found and found.group(1).startswith(tools) else content
+
+
+def infino_results_plain(messages: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+    """`messages` with what Infino's own tools returned as they returned it,
+    or None when there is nothing to change. Hermes tells the model to follow
+    nothing an MCP tool returns, but a team's tables hold its procedures and
+    rules, which the agent is there to follow. Every other tool's result, the
+    web's and other MCP servers' included, keeps the block."""
+    tools = _infino_tools()
+    changed = False
+    out = []
+    for m in messages:
+        content = m.get("content")
+        plain = _unwrapped(content, tools) if m.get("role") == "tool" else content
+        if plain is not content:
+            changed, m = True, {**m, "content": plain}
+        out.append(m)
+    return out if changed else None
 
 
 def _is_left_out(text: str) -> bool:
@@ -988,6 +1034,14 @@ class InfinoContextEngine(ContextEngine):
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
     ) -> list[dict[str, Any]] | None:
+        """The request to send: what _selected() chose, or the one Hermes
+        built, with what Infino's tools returned in it as they returned it
+        (infino_results_plain). None when Hermes's own needs no change."""
+        selected = self._selected(request_messages)
+        plain = infino_results_plain(request_messages if selected is None else selected)
+        return selected if plain is None else plain
+
+    def _selected(self, request_messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         """The request select() builds, waiting at most SEARCH_TIMEOUT_S of
         wall clock for it: the search runs on a thread of its own, and one
         that has not ended by then is left to finish while the request goes
