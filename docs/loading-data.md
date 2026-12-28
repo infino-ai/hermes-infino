@@ -40,7 +40,7 @@ Every email and Slack message in the company. One row is one message.
 - `channel` is empty for email.
 ```
 
-A rule reaches the agent when it names a column and says how to filter or count with it, like the `is_test` rule above. Column names are in lower case in Infino, so write them that way: `EventID` in your files is `eventid`.
+A rule reaches the agent when it names a column and says how to filter or count with it, like the `is_test` rule above. Column names are in lower case in Infino, so write them that way: `EventID` in your files is `eventid`. Rules for how to act on the data, which you change as you test, go in the database's rules file: see [Getting answers right](accuracy.md).
 
 Then load them all:
 
