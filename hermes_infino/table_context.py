@@ -116,7 +116,7 @@ def render(cards: list[dict[str, Any]]) -> str:
         used += len(lines[-1]) + 1
     for i, card in enumerate(cards):
         after = sum(len(line) + 1 for line in kept[i + 1:] if line)
-        line, used = _columns_line(card, MAX_CHARS - used, after)
+        line, used = _columns_line(card, entries[i], MAX_CHARS - used, after)
         if line:
             lines.append(line)
     return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
@@ -161,14 +161,13 @@ def _columns_fallback(card: dict[str, Any], entries: list[str]) -> str:
     return f"Columns of `{card['table']}`: " + _columns_tail(card["table"]).format(len(entries))
 
 
-def _columns_line(card: dict[str, Any], room: int, reserve: int = 0) -> tuple[str, int]:
-    """The line listing `card`'s columns in the order the card gives them
-    (the question's first), within `room` characters, and the budget used
-    after it. A vector column is named by what it embeds. Columns that do not
-    fit are counted, with the call that lists them; `reserve` characters stay
-    free after the line for the tables that follow."""
+def _columns_line(card: dict[str, Any], entries: list[str], room: int, reserve: int = 0) -> tuple[str, int]:
+    """The line listing `entries` in the order the card gives them (the
+    question's first), within `room` characters, and the budget used after it.
+    A vector column is named by what it embeds. Columns that do not fit are
+    counted, with the call that lists them; `reserve` characters stay free
+    after the line for the tables that follow."""
     table = card["table"]
-    entries = _column_entries(card)
     if not entries:
         return "", MAX_CHARS - room
     head = f"Columns of `{table}`: "
