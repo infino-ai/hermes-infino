@@ -32,7 +32,6 @@ def make(tmp_path, platform) -> Mirror:
 @pytest.fixture
 def m(home, platform, tmp_path) -> Mirror:
     platform.no_embedder = True  # an account the platform embeds nothing for
-    home.setenv("INFINO_EMBED_TRANSCRIPTS", "on")  # every table embedded, conversations and traces too
     return make(tmp_path, platform)
 
 
@@ -58,8 +57,9 @@ def test_every_table_is_made_with_a_vector_column_this_machine_fills(m, platform
     assert m.embedded_here == {(TEAM_DB, t) for t in tables.ALL}
 
 
-def test_conversations_and_traces_stay_keyword_only_unless_the_setting_embeds_them(home, platform, tmp_path):
+def test_conversations_and_traces_stay_keyword_only_when_the_setting_is_off(home, platform, tmp_path):
     platform.no_embedder = True
+    home.setenv("INFINO_EMBED_TRANSCRIPTS", "off")
     m = make(tmp_path, platform)
     assert m.embedded_here == {(TEAM_DB, t) for t in (tables.MEMORY, tables.HISTORY, tables.SKILLS)}
     m.local.append(tables.TRACES, [{tables.ROW_ID: "t1", "session_id": "s", "kind": "tool", "result": "ok"}])

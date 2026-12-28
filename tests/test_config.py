@@ -207,24 +207,24 @@ def test_the_launch_profiles_own_turn_still_reads_its_environment(home, tmp_path
     assert served(tmp_path, {}, multiplexed=False).team_database == "alice-team"
 
 
-def test_recall_ranking_is_off_unless_turned_on(home, tmp_path):
-    assert not config.load(tmp_path).rank_recall
-    for on in ("on", "true", "yes", "1"):
-        home.setenv("INFINO_RANK_RECALL", on)
-        assert config.load(tmp_path).rank_recall
-    for other in ("off", "", "maybe"):
-        home.setenv("INFINO_RANK_RECALL", other)
+def test_recall_ranking_is_on_unless_turned_off(home, tmp_path):
+    assert config.load(tmp_path).rank_recall
+    for off in ("off", "false", "no", "0", "OFF"):
+        home.setenv("INFINO_RANK_RECALL", off)
         assert not config.load(tmp_path).rank_recall
+    for other in ("on", "", "maybe"):
+        home.setenv("INFINO_RANK_RECALL", other)
+        assert config.load(tmp_path).rank_recall
 
 
-def test_conversation_and_trace_embeddings_are_off_unless_turned_on(home, tmp_path):
-    assert not config.load(tmp_path).embed_transcripts
-    for on in ("on", "true", "yes", "1"):
-        home.setenv("INFINO_EMBED_TRANSCRIPTS", on)
-        assert config.load(tmp_path).embed_transcripts
-    for other in ("off", "", "maybe"):
-        home.setenv("INFINO_EMBED_TRANSCRIPTS", other)
+def test_conversation_and_trace_embeddings_are_on_unless_turned_off(home, tmp_path):
+    assert config.load(tmp_path).embed_transcripts
+    for off in ("off", "false", "no", "0", "OFF"):
+        home.setenv("INFINO_EMBED_TRANSCRIPTS", off)
         assert not config.load(tmp_path).embed_transcripts
+    for other in ("on", "", "maybe"):
+        home.setenv("INFINO_EMBED_TRANSCRIPTS", other)
+        assert config.load(tmp_path).embed_transcripts
 
 
 def test_team_skills_are_on_unless_turned_off(home, tmp_path):
