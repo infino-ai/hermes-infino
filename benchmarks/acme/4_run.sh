@@ -25,7 +25,7 @@ mkdir -p "$DIR"
 export GIT_TERMINAL_PROMPT=0
 
 install() {  # Hermes by its installer, then for cloud the plugin by its own
-  local home=$DIR/home.tpl.tmp
+  local home=$DIR/home.tpl
   rm -rf "$home"
   mkdir -p "$home"
   curl -fsSL https://hermes-agent.nousresearch.com/install.sh -o "$DIR/hermes-install.sh"
@@ -36,9 +36,9 @@ install() {  # Hermes by its installer, then for cloud the plugin by its own
     HOME=$home PATH=$home/.local/bin:$PATH INFINO_AUTHOR="Marcus Reid" bash "$DIR/infino-install.sh" --yes --no-login \
       > "$DIR/infino-install.log" 2>&1 || { tail -n 30 "$DIR/infino-install.log"; exit 1; }
   fi
-  mv "$home" "$DIR/home.tpl"
+  touch "$home/.installed"
 }
-[ -d "$DIR/home.tpl" ] || install
+[ -f "$DIR/home.tpl/.installed" ] || install
 
 for i in $(seq 1 "${RUNS:-1}"); do
   OUT=$DIR/$SETUP-$(date -u +%Y%m%d%H%M%S); mkdir -p "$OUT"

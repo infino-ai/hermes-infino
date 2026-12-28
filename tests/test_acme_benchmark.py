@@ -48,6 +48,7 @@ cat > "$out" <<INSTALLER
 echo $name >> "\\$INSTALL_LOG"
 mkdir -p "\\$HOME"
 echo $name > "\\$HOME/$name-installed"
+echo "\\$HOME" > "\\$HOME/home-at-install"
 exit $rc
 INSTALLER
 """)
@@ -72,14 +73,14 @@ def run_install(tmp_path: Path, hermes_rc: int, infino_rc: int) -> subprocess.Co
                           env=env, capture_output=True, text=True)
 
 
-def test_a_failed_hermes_install_is_not_left_as_home_tpl(tmp_path):
-    acme_copy(tmp_path)
+def test_a_failed_hermes_install_is_not_marked_complete(tmp_path):
+    acme = acme_copy(tmp_path)
     fake_installers(tmp_path)
 
     run = run_install(tmp_path, hermes_rc=1, infino_rc=0)
 
     assert run.returncode != 0
-    assert not (tmp_path / "acme" / "runs" / "run" / "home.tpl").exists()
+    assert not (acme / "runs" / "run" / "home.tpl" / ".installed").exists()
 
 
 def test_a_failed_plugin_install_is_retried_on_the_next_run(tmp_path):
@@ -89,13 +90,30 @@ def test_a_failed_plugin_install_is_retried_on_the_next_run(tmp_path):
     first = run_install(tmp_path, hermes_rc=0, infino_rc=1)
 
     assert first.returncode != 0
-    assert not (acme / "runs" / "run" / "home.tpl").exists()
+    home_tpl = acme / "runs" / "run" / "home.tpl"
+    assert not (home_tpl / ".installed").exists()
+    (home_tpl / "stale-file").write_text("left behind by the failed install")
 
     second = run_install(tmp_path, hermes_rc=0, infino_rc=0)
 
     assert second.returncode == 42  # the fake `hermes --version`, after install
-    assert (acme / "runs" / "run" / "home.tpl" / "infino-installed").is_file()
+    assert (home_tpl / "infino-installed").is_file()
+    assert (home_tpl / ".installed").is_file()
+    assert not (home_tpl / "stale-file").exists()
     assert (tmp_path / "installs.log").read_text().splitlines() == ["hermes", "infino", "hermes", "infino"]
+
+
+def test_paths_written_during_install_still_resolve_after_publication(tmp_path):
+    acme = acme_copy(tmp_path)
+    fake_installers(tmp_path)
+
+    run = run_install(tmp_path, hermes_rc=0, infino_rc=0)
+
+    assert run.returncode == 42  # the fake `hermes --version`, after install
+    home_tpl = acme / "runs" / "run" / "home.tpl"
+    recorded = (home_tpl / "home-at-install").read_text().strip()
+    assert recorded == str(home_tpl)
+    assert Path(recorded).is_dir()
 
 
 def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:
