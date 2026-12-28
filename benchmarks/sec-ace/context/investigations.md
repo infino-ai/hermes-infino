@@ -6,8 +6,8 @@ Logs from 34 separate security investigations. Each table is one investigation w
 
 - `hunt_01` to `hunt_26`: Windows event logs from one small network each, collected while one attack behaviour was carried out. Channels include Security, Sysmon, PowerShell and System.
 - `chain_01` to `chain_06`: logs of a longer attack with several stages.
-network flows measured by CICFlowMeter, one row per flow, with a `Label` column.
-a company mailbox, one row per email.
+- `network_flows`: network flows measured by CICFlowMeter, one row per flow, with a `Label` column.
+- `mailbox`: a company mailbox, one row per email.
 
 ## How to read the Windows logs
 
@@ -18,6 +18,7 @@ Field names are the ones the logging software wrote. `Channel` is the Windows lo
 ### Every table
 
 - A row is one logged event, not one user, file, machine or attack. Count distinct values when asked how many of those there are.
+- A record with long text is stored as several rows, numbered from 0 in a `chunk` column. Where a table has one, add `chunk = 0` when you count or total records, and leave it out when you search the text.
 - One machine appears under several names: a short name, a full domain name, an IP address, in upper or lower case. Compare names without case and match on the short name.
 - The same action is often in several logs. Confirm an answer in a second log where one covers it, and trust the logs over what you remember.
 - Report a logged value, such as a path, address, hash or file name, exactly as the log records it, with its punctuation and symbols. Do not expand, shorten or reword it.

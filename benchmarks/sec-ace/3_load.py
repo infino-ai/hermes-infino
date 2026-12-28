@@ -89,7 +89,7 @@ if __name__ == "__main__":
         for n in names:
             if state(database, n)[0] is None:
                 started = api("POST", f"/v1/hydrate/{database}", {
-                    "table": n, "no_embed": True, "docs": [f"{args.prefix}/context/{notes}"],
+                    "table": n, "docs": [f"{args.prefix}/context/{notes}"],
                     "source": source(args, f"{args.prefix}/tables/{database}/{n}/")})
                 if started is None:
                     raise SystemExit("This account can't load data yet. See 'What you need' in the README.")
