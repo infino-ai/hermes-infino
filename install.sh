@@ -433,7 +433,7 @@ configure_agent() {
     run_hermes config set tools.tool_search.enabled off </dev/null >/dev/null
     run_hermes config set context.engine infino </dev/null >/dev/null
     run_hermes config set INFINO_EMBED_TRANSCRIPTS on </dev/null >/dev/null
-    ok "tool search off, Infino as the context engine, conversations and traces embedded"
+    ok "tool search off, Infino as the context engine, INFINO_EMBED_TRANSCRIPTS on (applies to tables made from now on)"
 }
 
 # The name set before (in the profile's .env), if any.
