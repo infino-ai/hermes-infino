@@ -93,3 +93,5 @@ It also said how far its evidence went: "The messages end on Dec 14, so anything
 - **Self-hosted:** the plugin signed out, on Infino's open-source engine. We loaded the mailbox with our own scripts and embedded it on a GPU.
 - **Infino Cloud:** the plugin signed in, with `infino_ask` turned on. The mailbox was loaded with one call per table.
 - **Cost:** the model cost is an estimate from tokens. Infino's charges come from the account's meter, at list prices. Loading the mailbox isn't included in any of the three.
+
+[Run the Acme test](../benchmarks/acme/README.md) has every step to run it yourself.
