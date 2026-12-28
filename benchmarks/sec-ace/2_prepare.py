@@ -2,10 +2,10 @@
 
     python 2_prepare.py [--jobs 4]
 
-Writes data/tables/<table>/*.parquet, data/questions.json (what the agent sees) and data/key.json (what only
+Writes data/tables/<table>/ (Parquet files and the table's README), data/questions.json (what the agent sees) and data/key.json (what only
 the grader reads). Each job needs about 2 GB of memory.
 """
-import argparse, ast, collections, glob, json, os, re, shutil
+import argparse, ast, collections, fnmatch, glob, json, os, re, shutil
 from multiprocessing import Pool
 import pyarrow as pa
 import pyarrow.csv as pa_csv
@@ -105,6 +105,41 @@ def prepare_investigations(jobs):
     return tables
 
 
+# ---------------------------------------------------------------- a README for each table
+
+def write_readmes():
+    """Each table's folder gets a README: what the table is, and the rules for reading it. All of it is from context/README.md."""
+    notes = open("../context/README.md").read()
+    sections = {}
+    for block in re.split(r"^(?=#{2,3} )", notes, flags=re.M)[1:]:
+        heading, body = block.split("\n", 1)
+        sections[heading.lstrip("# ")] = body.strip()
+
+    def about(section, table):
+        """What the section's bullets say of the table: the ones whose names, such as `*_sysmon` or `hunt_01` to `hunt_26`, cover it."""
+        found = []
+        for line in sections[section].split("\n"):
+            names = re.findall(r"`([^`]+)`", line.split(":")[0]) if line.startswith("- ") else []
+            if any(fnmatch.fnmatch(table, n) for n in names) or len(names) == 2 and names[0] <= table <= names[1]:
+                text = line.split(": ", 1)[1]
+                found += [text[0].upper() + text[1:], ""]
+        return found
+
+    for folder in sorted(glob.glob(f"{TABLES}/*/")):
+        table = os.path.basename(folder.rstrip("/"))
+        if table.startswith("botsv"):
+            what = [f"One log type from Splunk's Boss of the SOC. The Splunk index is `{table.split('_')[0]}`.", ""]
+            what += about("Splunk tables", table) + ["## Company", ""] + about("Companies", table.split("_")[0]) + ["## Columns", "", sections["Columns every Splunk table has"], ""]
+        else:
+            what = about("Investigation tables", table) + about("What each investigation holds", table)
+            if table.startswith(("hunt_", "chain_")):
+                what += ["## Columns", "", sections["Columns of the Windows logs"], ""]
+        rules = [sections["Every table"]] + [body for heading, body in sections.items()
+                                             if heading.startswith("`") and any(fnmatch.fnmatch(table, n) for n in re.findall(r"`([^`]+)`", heading))]
+        with open(f"{folder}/README.md", "w") as f:
+            f.write("\n".join([f"# {table}", "", *what, "## Rules for reading it", "", *rules, ""]))
+
+
 # ---------------------------------------------------------------- questions
 
 CONVENTIONS = r"""**Answer conventions:**
@@ -181,3 +216,4 @@ if __name__ == "__main__":
     jobs = args.parse_args().jobs
     prepare_questions(prepare_investigations(jobs))
     prepare_splunk(jobs)
+    write_readmes()

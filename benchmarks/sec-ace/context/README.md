@@ -20,6 +20,10 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 - `*_fortigate`: Fortinet firewall traffic, UTM and event logs.
 - `*_web_access`: Apache and WebLogic access logs.
 - `*_linux_audit`: Linux audit daemon.
+- `*_stream_*`: network traffic captured from the wire, one row per flow or request.
+- `*_stream_smtp`: email, including subject, sender, recipients, body and attachment names.
+- `*_stream_http`: web requests and responses, including form data and headers.
+- `botsv3_index_times`: for every version 3 event, when Splunk indexed it. `time` is the event's own time and `index_time` is when it was indexed (`_indextime` in Splunk). `host`, `source` and `sourcetype` are the same as in the event's own table.
 - `*_other`: small sourcetypes that have no table of their own. Filter on `sourcetype`.
 
 ### Companies
@@ -36,16 +40,14 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 
 The other columns are fields taken from the event, in lower snake case: `src_ip`, `dest_ip`, `dest_port`, `uri_path`, `http_user_agent`, `command_line`, `parent_command_line`. Nested JSON names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field that held several values is a JSON array as text. Tables without extra columns (for example syslog) have only `raw`.
 
-`stream_*` tables are network traffic captured from the wire, one row per flow or request. `stream_smtp` holds email, including subject, sender, recipients, body and attachment names. `stream_http` holds requests and responses, including form data and headers.
-
-`botsv3_index_times` holds, for every version 3 event, when Splunk indexed it: `time` is the event's own time and `index_time` is when it was indexed (`_indextime` in Splunk). `host`, `source` and `sourcetype` are the same as in the event's own table.
-
 ## Investigation tables
 
 - `hunt_01` to `hunt_26`: Windows event logs from one small network each, collected while one attack behaviour was carried out. Channels include Security, Sysmon, PowerShell and System.
 - `chain_01` to `chain_06`: logs of a longer attack with several stages.
 - `network_flows`: network flows measured by CICFlowMeter, one row per flow, with a `Label` column.
 - `mailbox`: a company mailbox, one row per email.
+
+### Columns of the Windows logs
 
 Field names are the ones the logging software wrote. `Channel` is the Windows log an event came from and `EventID` the kind of event within it. `Message` is the full event text. The other columns are the values parsed from it, and each kind of event fills only its own. Column names are case-sensitive, so quote them in SQL: `"EventID"`, `"@timestamp"`.
 

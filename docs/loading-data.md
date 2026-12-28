@@ -8,24 +8,50 @@ You don't need to load the agents' own data, because the plugin writes it. Compa
 flowchart LR
   s1["1. Pull data<br/>Hermes, or a partner's connector,<br/>pulls email, Slack and attachments"]
   s2["2. Extract text<br/>from attachments; scanned files<br/>need OCR, yours or an OCR partner's"]
-  s3["3. Save to a bucket<br/>one row per message and attachment,<br/>as Parquet, CSV, NDJSON or Iceberg,<br/>in S3, GCS or Azure"]
+  s3["3. Save to a bucket<br/>one folder per table: its data<br/>and its own README, in S3,<br/>GCS or Azure"]
   s4["4. One call<br/>POST /v1/hydrate/#60;database#62;<br/>Infino builds the context layer"]
   s1 --> s2 --> s3 --> s4
 ```
 
 1. **Pull data.** Hermes, or a partner's connector, pulls the email, Slack messages and attachments through its connectors.
 2. **Extract text.** Extract the text from attachments. Scanned files need OCR, either your own or an OCR partner's. Infino doesn't do OCR.
-3. **Save to a bucket.** One row per message and one per attachment, as Parquet, CSV or NDJSON (or an Iceberg table), in your S3, GCS or Azure bucket. Give Infino read access. It can't read a local disk.
-4. **One call.** `POST /v1/hydrate/<database>` with the table name and the bucket path. Infino builds the [context layer](context-layer.md): it chunks long text, embeds it, builds the indexes and describes the table.
+3. **Save to a bucket.** Make one folder per table, in your S3, GCS or Azure bucket. Each folder holds that table's data, as Parquet, CSV or NDJSON (or an Iceberg table), with one row per message or attachment, and **its own README**. Give Infino read access. It can't read a local disk.
+4. **One call.** `POST /v1/hydrate/<database>` with the bucket path. Every folder becomes a table. Infino reads its README and builds the [context layer](context-layer.md): it chunks long text, embeds it, builds the indexes and describes the table.
+
+```
+exports/
+  messages/
+    README.md          what this table is, and the rules for reading it
+    0000.parquet
+  attachments/
+    README.md
+    0000.parquet
+```
+
+**Write a README for every table.** Infino uses it to describe the table to the agent. Say what a row is, what the columns mean where the name doesn't tell, and the rules for getting numbers right, such as which rows to leave out of a count:
+
+```markdown
+# messages
+
+Every email and Slack message in the company. One row is one message.
+
+- `sent_at` is in UTC.
+- `is_test` marks messages from our own test accounts. Leave them out of every count.
+- `channel` is empty for email.
+```
+
+Then load them all:
 
 ```bash
 curl -X POST "$INFINO_URL/v1/hydrate/company" \
   -H "Authorization: Bearer $INFINO_API_KEY" -H "content-type: application/json" \
-  -d '{"table": "messages", "source": {"kind": "bucket", "bucket": "acme-export", "prefix": "messages/"}}'
+  -d '{"source": {"kind": "bucket", "bucket": "acme-export", "prefix": "exports/"}}'
 
-# check progress, rows loaded and cost so far
-curl "$INFINO_URL/v1/hydrate/company?table=messages" -H "Authorization: Bearer $INFINO_API_KEY"
+# follow the load with the plan the reply names
+curl "$INFINO_URL/v1/hydrate/company?plan=<plan>" -H "Authorization: Bearer $INFINO_API_KEY"
 ```
+
+Each table is named for the bucket and its folder: `acme_export_messages`. To load one folder under a name of your own, add `"table": "messages"` and point `prefix` at that folder.
 
 **Whatever format goes in, it's stored as Parquet** in object storage, with the search indexes inside the files. The agent searches those files, and any tool that reads Parquet can read them too. There's no export step and no second copy in a search cluster.
 
