@@ -1,17 +1,57 @@
-# Security investigation logs
+# Security logs
 
-Logs from 34 separate security investigations. Each table is one investigation with its own network, machines and time period. Never join or combine tables.
+Logs from two sources:
 
-## Tables
+- **Splunk's Boss of the SOC**, in the tables `botsv1_*`, `botsv2_*` and `botsv3_*`: three simulated companies, one table per log type.
+- **34 separate investigations**, in the tables `hunt_*`, `chain_*`, `network_flows` and `mailbox`: one table each.
+
+Each company and each investigation is its own network, machines and time period. Never join or combine tables across them.
+
+A table loaded from a bucket has the bucket's name in front: `hunt_01` from the bucket `my-bucket` is `my_bucket_hunt_01`.
+
+## Splunk tables
+
+`botsv<version>_<log type>`. The prefix is the Splunk index and the rest is the Splunk sourcetype: `index=botsv1 sourcetype=stream:http` is the table `botsv1_stream_http`. The exact original sourcetype is in the `sourcetype` column. Some tables hold several related sourcetypes:
+
+- `*_wineventlog`: every Windows event log channel (Security, System, Application, AppLocker).
+- `*_sysmon`: Microsoft Sysmon events. `event_id` 1 is process creation, 3 network connection, 7 image load, 11 file create, 13 registry value set.
+- `*_perfmon`: Windows performance counters.
+- `*_symantec_ep`: Symantec Endpoint Protection logs.
+- `*_fortigate`: Fortinet firewall traffic, UTM and event logs.
+- `*_web_access`: Apache and WebLogic access logs.
+- `*_linux_audit`: Linux audit daemon.
+- `*_stream_*`: network traffic captured from the wire, one row per flow or request.
+- `*_stream_smtp`: email, including subject, sender, recipients, body and attachment names.
+- `*_stream_http`: web requests and responses, including form data and headers.
+- `botsv3_index_times`: for every version 3 event, when Splunk indexed it. `time` is the event's own time and `index_time` is when it was indexed (`_indextime` in Splunk). `host`, `source` and `sourcetype` are the same as in the event's own table.
+- `*_other`: small sourcetypes that have no table of their own. Filter on `sourcetype`.
+
+### Companies
+
+- `botsv1`: Wayne Enterprises, August 2016. Its public website is imreallynotbatman.com. Two incidents: a website defacement and a ransomware infection on a workstation.
+- `botsv2`: Frothly, a brewery, August 2017 (domain froth.ly). Includes MySQL, Windows, Linux, macOS, firewall, email and web logs.
+- `botsv3`: Frothly, August 2018. Adds AWS (CloudTrail, VPC flow, ELB, S3, RDS), Microsoft 365, Azure AD, osquery, Code42 and Cisco ASA logs.
+
+### Columns every Splunk table has
+
+- `time`: event time, UTC.
+- `host`: the machine that reported the event. `source`: the file or feed it came from. `sourcetype`: the Splunk sourcetype.
+- `raw`: the full original event text. It always holds everything, including fields that have no column.
+
+The other columns are fields taken from the event, in lower snake case: `src_ip`, `dest_ip`, `dest_port`, `uri_path`, `http_user_agent`, `command_line`, `parent_command_line`. Nested JSON names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field that held several values is a JSON array as text, or the values with ` | ` between them where the event repeats the field. Tables without extra columns (for example syslog) have only `raw`.
+
+## Investigation tables
 
 - `hunt_01` to `hunt_26`: Windows event logs from one small network each, collected while one attack behaviour was carried out. Channels include Security, Sysmon, PowerShell and System.
 - `chain_01` to `chain_06`: logs of a longer attack with several stages.
-network flows measured by CICFlowMeter, one row per flow, with a `Label` column.
-a company mailbox, one row per email.
+- `network_flows`: network flows measured by CICFlowMeter, one row per flow, with a `label` column.
+- `mailbox`: a company mailbox, one row per email.
 
-## How to read the Windows logs
+### Columns of the Windows logs
 
-Field names are the ones the logging software wrote. `Channel` is the Windows log an event came from and `EventID` the kind of event within it. `Message` is the full event text. The other columns are the values parsed from it, and each kind of event fills only its own. Column names are case-sensitive, so quote them in SQL: `"EventID"`, `"@timestamp"`.
+`channel` is the Windows log an event came from and `eventid` the kind of event within it. `message` is the full event text. The other columns are the values parsed from it, and each kind of event fills only its own.
+
+Column names in Infino are in lower case. The original log file writes them as the logging software did: `channel` is `Channel` there, `eventid` is `EventID`, `message` is `Message` and `timestamp` is `@timestamp`. Where the original has two columns that differ only in case, one of them has a number at the end in Infino, such as `version_2`.
 
 ## How to read the logs
 
@@ -27,30 +67,90 @@ Field names are the ones the logging software wrote. `Channel` is the Windows lo
 - When the question says how to write the answer, that comes before these rules.
 - Commands, mail bodies and form data can be base64 or URL encoded. Decode them before searching for plain text.
 
+### `botsv1_*`, `botsv2_*`, `botsv3_*`
+
+- `time` is when the event happened, in UTC. Cut days in UTC, unless the question asks for another time zone.
+- `raw`, where present, holds the whole original event. When no column has what you need, search `raw` before concluding it is not logged.
+- The versions are separate environments. Never join or combine tables of different versions.
+
+### `*_wineventlog`
+
+- A table has columns for its 250 most common fields. A rarer field is only in `raw`, so search `raw` for a field that has no column.
+- `event_code` says what happened: 4624 logon, 4625 failed logon, 4688 process started, 4689 process ended, 4720 account created, 4732 member added to a local group, 7045 service installed.
+- An `event_code` has a meaning only within its channel. The channel is in `source`, such as WinEventLog:Security.
+
+### `*_sysmon`
+
+- `event_id` says what happened: 1 process started, 2 file creation time changed, 3 network connection, 5 process ended, 7 image loaded, 8 remote thread, 11 file created, 13 registry value set.
+- `image` is the program and `command_line` how it was run. `parent_image` and `parent_command_line` are what started it. Follow a process by `process_guid`, since `process_id` is reused.
+- `hashes` holds several hashes in one value, such as MD5=...,SHA256=.... Search inside it.
+
+### `*_osquery_results`
+
+- `name` is the scheduled query a row came from, and only that query's `columns_*` are filled. List the distinct `name` values first.
+- `action` is `added` when a result appeared and `removed` when it went away. Use `added` or `snapshot` rows for what was present.
+- A machine has several network interfaces, physical and virtual, each with its own address. Look at all of them before choosing one.
+
+### `*_aws_cloudtrail`
+
+- The caller is `user_identity_user_name`, and the key used is `user_identity_access_key_id`. An assumed role has no user name: use `user_identity_arn`.
+- A call failed when `error_code` is set. A row without it succeeded. `error_message` says what was refused.
+- `event_source` is the AWS service, `event_name` the call and `source_ipaddress` where it came from.
+
+### `*_stream_*`
+
+- `src_ip` is the client that opened the connection and `dest_ip` the server. `bytes_in`, where present, is sent by the client and `bytes_out` by the server.
+- For total traffic, sum `bytes`, where present. It already holds `bytes_in` plus `bytes_out`, so never add those to it.
+
+### `*_stream_smtp`
+
+- A row is one mail flow and can hold several messages, recipients or attachments. The addresses are in `sender_email` and `receiver_email`, attachment names in `attach_filename`, and the body in `content`.
+
+### `*_stream_http`
+
+- Report a web page as its full URL: scheme, host and path.
+- `form_data` holds what a visitor submitted, and `http_referrer` is the page they came from.
+
+### `*_symantec_ep`
+
+- `begin` and `end` are when the activity happened. `time` is when it was reported, which can be later.
+
+### `*_winregistry`
+
+- `key_path` is the key, `data` its value, `process_image` the program that touched it and `registry_type` what it did.
+
+### `botsv3_index_times`
+
+- `index_time` is when Splunk stored an event and `time` when it happened. The delay is `index_time` minus `time`.
+
 ### `hunt_*`, `chain_*`
 
+- The original log file has its own column names: `timestamp` is `@timestamp` there. In a query meant to run on the original file, use its names.
 - A MITRE ATT&CK tactic is the goal a technique serves. First identify the technique, then give a tactic MITRE ATT&CK lists for that exact technique. Do not give a tactic MITRE does not list for it, even if the attack as a whole had another goal.
 - The initial access technique is how the attacker first got into the network, and is one MITRE lists under Initial Access (TA0001). A user opening the file is User Execution, which belongs to Execution, not Initial Access.
 - Each table is its own investigation on its own network. Never combine tables.
-- A row is one Windows event. `EventID` says what kind and has a meaning only within its `Channel`. `Message` holds the full event text and its first line says what happened.
-- An "Operational" event ID means the `Channel` Microsoft-Windows-Sysmon/Operational, unless the question names another log, such as PowerShell or WMI-Activity.
-- `Hostname` is the machine the event happened on. `host`, where present, can be the server that collected it.
-- Each kind of event fills only its own columns. List the `Channel` and `EventID` pairs with counts first, then read the columns the relevant kind fills.
-- Follow a process by its GUID, since process numbers are reused.
+- A row is one Windows event. `eventid` says what kind and has a meaning only within its `channel`, so filter on both. `message`, where present, holds the full event text and its first line says what happened.
+- To count processes that started, keep the rows where `channel` is 'Microsoft-Windows-Sysmon/Operational' and `eventid` = 1. A process ended where `eventid` = 5 in the same channel.
+- The Security log records process starts too, where `channel` is 'Security' and `eventid` = 4688. Count from one of the two channels, never both, or a process can count twice.
+- Count processes by distinct `processguid`, where present. Windows reuses the numbers in `processid`.
+- `timestamp` and `utctime` are in UTC. `eventtime`, where present, is the machine's local time, hours behind UTC, so do not compare it with them.
+- An "Operational" event ID means the `channel` Microsoft-Windows-Sysmon/Operational, unless the question names another log, such as PowerShell or WMI-Activity.
+- `hostname` is the machine the event happened on. `host`, where present, can be the server that collected it.
+- Each kind of event fills only its own columns. List the `channel` and `eventid` pairs with counts first, then read the columns the relevant kind fills.
 - Paths, program names and accounts vary in upper and lower case. Compare them in lower case.
 - Most events are normal background activity. Look for the program, target and access that do not fit it, and check them in the log before naming a technique.
 - Name the MITRE ATT&CK technique for what the log shows being done, with the sub-technique where one fits.
-- A detection query filters on `Channel`, `EventID` and the values that set the attack apart from normal activity. Run it and check that it returns the attack events and not most of the log.
+- A detection query filters on `channel`, `eventid` and the values that set the attack apart from normal activity. Run it and check that it returns the attack events and not most of the log.
 
 ### `network_flows`
 
-- A row is one network flow. `Label` is `Benign` or the name of the attack.
+- A row is one network flow. `label` is `Benign` or the name of the attack.
 
 ### `mailbox`
 
 - A row is one email. `from_domain` is the sender's domain and `reply_to` where an answer goes. Phishing senders imitate a known company's domain with swapped or added characters.
 
-## What each table holds
+## What each investigation holds
 
 - `chain_01`: 2020-05-02T02:55:26 to 2020-05-02T03:28:20. Machines: nashua.dmevals.local, newyork.dmevals.local, scranton.dmevals.local, utica.dmevals.local. Main logs: Microsoft-Windows-Sysmon/Operational, Security, security, Microsoft-Windows-PowerShell/Operational, Windows PowerShell.
 - `chain_02`: 2020-05-02T07:54:05 to 2020-05-02T08:29:23. Machines: nashua.dmevals.local, newyork.dmevals.local, scranton.dmevals.local, utica.dmevals.local. Main logs: Microsoft-Windows-Sysmon/Operational, Windows PowerShell, Microsoft-Windows-PowerShell/Operational, Security, security.

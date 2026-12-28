@@ -16,11 +16,14 @@ p.add_argument("--missed", action="store_true", help="also list the questions it
 args = p.parse_args()
 
 parts = {q["id"]: q["part"] for q in json.load(open(f"{HERE}/data/questions.json"))}
-right, asked, seconds, missed = collections.Counter(), collections.Counter(), [], []
+right, asked, seconds, missed, unfinished, not_asked = collections.Counter(), collections.Counter(), [], [], [], 0
 for key in json.load(open(f"{HERE}/data/key.json")):
     folder = f"{HERE}/runs/{args.run}/{key['id']}/{args.agent}"
-    if not os.path.exists(f"{folder}/exit_code.txt"):
+    if not os.path.exists(folder):
+        not_asked += 1
         continue
+    if not runner.finished(folder):  # counts as wrong, as it does for Cisco
+        unfinished.append(key["id"])
     answer = runner.final_answer(folder)
     correct = grade_one(key, answer, {"_challenge_dir": f"{HERE}/data/{key['env']}"})[0]
     if correct is None:  # Cisco leaves out a question whose own key is broken
@@ -37,6 +40,10 @@ print(f"{sum(right.values())} of {sum(asked.values())} right, {100 * sum(right.v
 for part, n in asked.items():
     print(f"  {part}: {right[part]} of {n}")
 print(f"  median time: {statistics.median(seconds):.0f} seconds")
+if unfinished:
+    print(f"  {len(unfinished)} did not finish and count as wrong: {' '.join(unfinished)}")
+if not_asked:
+    print(f"  NOT A FULL SCORE: {not_asked} questions were not asked")
 if args.missed:
     for id, answer, expected in missed:
         print(f"  {id}: answered {answer[:80]!r}, expected {str(expected)[:80]!r}")
