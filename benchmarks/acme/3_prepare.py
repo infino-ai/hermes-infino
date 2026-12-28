@@ -34,7 +34,7 @@ def write(path, header, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         for k, v in header.items():
-            if v not in (None, "", "None", "[]"):
+            if v not in (None, "", "None", []):
                 f.write(f"{k}: {v}\n")
         f.write("\n" + (text or "") + "\n")
 

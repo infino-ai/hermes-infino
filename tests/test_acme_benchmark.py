@@ -1,13 +1,19 @@
-"""The Acme benchmark's install is published only once both installers have succeeded."""
+"""Behavioural checks for the Acme benchmark scripts."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 
-RUN_SH = Path(__file__).resolve().parent.parent / "benchmarks" / "acme" / "4_run.sh"
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+ACME = Path(__file__).resolve().parent.parent / "benchmarks" / "acme"
+RUN_SH = ACME / "4_run.sh"
 
 
 def acme_copy(tmp_path: Path) -> Path:
@@ -90,3 +96,48 @@ def test_a_failed_plugin_install_is_retried_on_the_next_run(tmp_path):
     assert second.returncode == 42  # the fake `hermes --version`, after install
     assert (acme / "runs" / "run" / "home.tpl" / "infino-installed").is_file()
     assert (tmp_path / "installs.log").read_text().splitlines() == ["hermes", "infino", "hermes", "infino"]
+
+
+def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:
+    acme = tmp_path / "acme"
+    acme.mkdir()
+    shutil.copy(ACME / "3_prepare.py", acme / "3_prepare.py")
+    for table in ("messages", "attachments"):
+        shutil.copytree(ACME / "tables" / table, acme / "tables" / table)
+    joined = tmp_path / "joined"
+    joined.mkdir()
+    pq.write_table(pa.Table.from_pylist(messages), joined / "messages.parquet")
+    pq.write_table(pa.Table.from_pylist(attachments), joined / "attachments.parquet")
+
+    run = subprocess.run([sys.executable, str(acme / "3_prepare.py"), str(joined)],
+                         capture_output=True, text=True)
+
+    assert run.returncode == 0, run.stderr
+    return acme / "data" / "files" / "mailbox"
+
+
+def test_prepare_omits_empty_list_headers_and_keeps_non_empty_lists(tmp_path):
+    sent_at = datetime(2026, 12, 10, 10, 5)
+    messages = [
+        {"message_id": "M-slack", "source": "slack", "thread_id": "S-1", "channel": "#deal-acme",
+         "subject": None, "sender_name": "Ada", "sender_email": "ada@example.com", "recipients": [],
+         "sent_at": sent_at, "body": "Paused.", "in_reply_to": None, "permalink": None, "attachment_ids": []},
+        {"message_id": "M-gmail", "source": "gmail", "thread_id": "G-thread", "channel": "inbox",
+         "subject": "Pilot", "sender_name": "Ada", "sender_email": "ada@example.com",
+         "recipients": ["bob@example.com"], "sent_at": sent_at, "body": "Attached.",
+         "in_reply_to": None, "permalink": None, "attachment_ids": ["A-file"]},
+    ]
+    attachments = [
+        {"attachment_id": "A-file", "message_id": "M-gmail", "thread_id": "G-thread",
+         "filename": "notes.txt", "mime": "text/plain", "sent_at": sent_at,
+         "text": "Notes", "permalink": None},
+    ]
+
+    mailbox = prepare_files(tmp_path, messages, attachments)
+
+    slack = (mailbox / "slack" / "deal-acme" / "2026-12-10T100500_M-slack.txt").read_text()
+    gmail = (mailbox / "gmail" / "G-thread" / "2026-12-10T100500_M-gmail.txt").read_text()
+    assert "To:" not in slack
+    assert "Attachments:" not in slack
+    assert "To: ['bob@example.com']" in gmail
+    assert "Attachments: ['A-file']" in gmail
