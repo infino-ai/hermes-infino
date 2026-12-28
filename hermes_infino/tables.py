@@ -10,10 +10,10 @@ everything the team's agents remember, say, do and share.
   the facts read from `content` come from what people and agents said, not
   from tool plumbing, while the results stay searchable. In the cloud a
   long one goes as chunks (`chunks.py`): rows sharing the message's
-  `row_id`, numbered by `chunk`; with INFINO_EMBED_TRANSCRIPTS on, the
+  `row_id`, numbered by `chunk`; unless INFINO_EMBED_TRANSCRIPTS is off, the
   platform embeds `content` and `tool_result`.
-- `traces`: every model call and tool call; with INFINO_EMBED_TRANSCRIPTS on,
-  the platform embeds each call's `args` and `result` in the cloud.
+- `traces`: every model call and tool call; unless INFINO_EMBED_TRANSCRIPTS is
+  off, the platform embeds each call's `args` and `result` in the cloud.
 - `skills`: the team's shared skills, one row per published version.
 - `forgotten`: the ids of the rows a forget deleted from the cloud, so a
   machine whose rows a teammate forgot, every one, can tell that from a
@@ -192,7 +192,7 @@ SKILLS_SCHEMA = [
 ]
 SKILLS_INDEXES = {"fts": ["description", "content"]}
 
-# The tables embedded only with INFINO_EMBED_TRANSCRIPTS on (config): by far
+# The tables INFINO_EMBED_TRANSCRIPTS=off leaves unembedded (config): by far
 # the largest, every message and tool result, whose embedding load grows with
 # every turn, and whose sync an embedding outage would hold up. Off, they are
 # made keyword-only. A table keeps the kind it was made with.
