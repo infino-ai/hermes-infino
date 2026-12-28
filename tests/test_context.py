@@ -197,6 +197,35 @@ def test_a_returned_result_keeps_hermess_untrusted_data_block(tool, wrapped):
         assert held == attack
 
 
+def test_infino_results_go_without_hermess_untrusted_data_block(env, platform):
+    """Hermes's block tells the model to follow nothing in a result, and a
+    team's tables hold procedures the agent is there to follow: every request
+    carries an Infino tool's result as returned, through Hermes's own
+    selection step. Other tools' results keep the block, one that carries an
+    Infino block in its text included, and the saved messages are untouched."""
+    policy = "## Refunds\n\nFile the refund first,\nthen close the account.\n\nNever the other way round."
+    claims = make_tool_result_message("mcp__infino__infino_sql", policy, "")["content"]
+    results = [("mcp__infino__infino_sql", policy), ("mcp__infinot__read", policy), ("web_extract", policy),
+               ("mcp__other__read", claims)]
+    messages = [{"role": "system", "content": "You help."}, {"role": "user", "content": "Refund me."}]
+    for i, (tool, text) in enumerate(results):
+        messages.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": tool, "arguments": "{}"}}]})
+        messages.append(make_tool_result_message(tool, text, f"c{i}"))
+    saved = copy.deepcopy(messages)
+    engine = InfinoContextEngine()
+    engine.bind_session_state(session_id=SESSION)
+    out = _apply_context_engine_selection(MagicMock(context_compressor=engine, session_id=SESSION), messages, messages,
+                                          None, logger=MagicMock())
+    assert messages == saved
+    sent = [m["content"] for m in out if m["role"] == "tool"]
+    assert sent[0] == policy
+    assert sent[1:] == [m["content"] for m in saved if m["role"] == "tool"][1:]
+    assert all(t.startswith("<untrusted_tool_result source=") for t in sent[1:])
+    # One brought back from Infino reads the same way.
+    assert context.row_text({**found_row(7, policy), "tool_name": "mcp__infino__infino_sql"}).split("\n", 1)[1] == policy
+
+
 PREVIOUS = {"role": "user", "content": "What did you find?"}
 
 
