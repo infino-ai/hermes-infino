@@ -6,10 +6,12 @@ value is written in an answer. The model gets a card only by asking for one,
 and a question that names its table, or looks easy, is answered without
 asking. So a turn's recall also searches the team database's own tables for
 the turn's message, with the search behind `infino_describe_columns`, and the
-block says, for the best few, what a row is and the rules.
+block says, for the best few, what a row is, the rules and the columns.
 
-Columns are not in the block: `infino_describe_columns` returns those the
-question needs. The plugin's own tables (tables.py) are not searched, since
+Each card the search returns carries its columns, the ones the question
+needs first, and the block lists them after the rules, as far as the budget
+reaches: the second half of what `infino_describe_columns` gives, without the
+model having to ask. What does not fit is named with the call that returns it. The plugin's own tables (tables.py) are not searched, since
 instructions.py says how they are laid out.
 
 A search that fails or is late says so in the block, with the call that
@@ -38,6 +40,8 @@ TABLES_SHOWN = 3
 MAX_CHARS = 8_000
 # Characters of a table's own description.
 ABOUT_CHARS = 300
+# Characters of a column's description in the block.
+COLUMN_CHARS = 120
 # Characters of the message searched with: its start and its end, since a long
 # message may name its table in either.
 QUESTION_CHARS = 3_000
@@ -54,8 +58,8 @@ NO_CARD_YET = 404
 HEADING = "## Tables for this question (Infino)"
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
             "reading them. The rules are the team's own: follow them when you query these tables and when you "
-            "write the answer, unless the message says otherwise. infino_describe_columns with a table and your "
-            "question returns its columns.")
+            "write the answer, unless the message says otherwise. Each table's columns follow, the ones this "
+            "message needs first.")
 MISSING = ("The search for the tables this message needs did not answer, so their rules are not shown here. Call "
            "infino_describe_columns with your question before your first query.")
 
@@ -105,7 +109,59 @@ def render(cards: list[dict[str, Any]]) -> str:
         used += len(line) + 1
     if cut:
         lines.append(more.format(", ".join(cut)))
+        used += len(lines[-1]) + 1
+    for card in cards:
+        line, used = _columns_line(card, MAX_CHARS - used)
+        if line:
+            lines.append(line)
     return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
+
+
+def _short_type(kind: str) -> str:
+    kind = str(kind)
+    for prefix, short in (("LargeUtf8", "text"), ("Utf8", "text"), ("Int", "int"), ("UInt", "int"),
+                          ("Float", "float"), ("Decimal", "decimal"), ("Boolean", "bool"),
+                          ("Timestamp", "timestamp"), ("Date", "date"), ("List", "list"), ("LargeList", "list")):
+        if kind.startswith(prefix):
+            return short
+    return kind
+
+
+def _columns_line(card: dict[str, Any], room: int) -> tuple[str, int]:
+    """The line listing `card`'s columns in the order the card gives them
+    (the question's first), within `room` characters, and the budget used
+    after it. A vector column is named by what it embeds. Columns that do not
+    fit are counted, with the call that lists them."""
+    table = card["table"]
+    entries = []
+    for column in card.get("schema") or []:
+        name = column.get("name")
+        if not name:
+            continue
+        kind = str(column.get("type") or "")
+        if kind.startswith("FixedSizeList"):
+            source = column.get("embedded_from") or []
+            entries.append(f"`{name}` (vector" + (f" of {', '.join(source)})" if source else ")"))
+            continue
+        about = _clip(str(column.get("description") or ""), COLUMN_CHARS)
+        entries.append(f"`{name}` ({_short_type(kind)})" + (f": {about}" if about else ""))
+    if not entries:
+        return "", MAX_CHARS - room
+    head = f"Columns of `{table}`: "
+    tail = " ... {} more: infino_describe_columns with table `" + table + "` and your question."
+    shown: list[str] = []
+    for i, entry in enumerate(entries):
+        rest = len(entries) - i - 1
+        needed = len(head) + len("; ".join(shown + [entry])) + (len(tail.format(rest)) if rest else 0) + 1
+        if needed > room:
+            break
+        shown.append(entry)
+    if not shown:
+        return "", MAX_CHARS - room
+    line = head + "; ".join(shown)
+    if len(shown) < len(entries):
+        line += tail.format(len(entries) - len(shown))
+    return line, MAX_CHARS - room + len(line) + 1
 
 
 class TableContext:

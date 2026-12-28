@@ -117,3 +117,37 @@ def test_a_long_message_is_searched_by_its_start_and_its_end(platform, team):
     asked(team, "first " + "x" * 9_000 + " last")
     question = platform.card_questions[0]["question"]
     assert question.startswith("first") and question.endswith("last") and len(question) <= table_context.QUESTION_CHARS + 1
+
+
+def with_columns(c: dict, *columns: dict) -> dict:
+    return {**c, "schema": list(columns)}
+
+
+def test_each_tables_columns_follow_its_rules():
+    """The columns the card carries reach the model with the rules, so it
+    need not ask for them: name, kind and what each holds; a vector by what
+    it embeds."""
+    block = render([with_columns(card("policies", "Group rows by id and order by chunk."),
+                                 {"name": "id", "type": "LargeUtf8", "description": "The document's id"},
+                                 {"name": "chunk", "type": "Int32", "description": "Order of the part in its document"},
+                                 {"name": "emb", "type": "FixedSizeList(768 x Float32)", "embedded_from": ["title", "content"]})])
+    assert "Columns of `policies`: `id` (text): The document's id; `chunk` (int): Order of the part in its document; " \
+           "`emb` (vector of title, content)" in block
+    assert block.index("Group rows by id") < block.index("Columns of `policies`")
+
+
+def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
+    wide = [{"name": f"c{i}", "type": "Utf8", "description": "x" * 100} for i in range(400)]
+    block = render([with_columns(card("logs"), *wide)])
+    assert len(block) <= table_context.MAX_CHARS
+    assert "more: infino_describe_columns with table `logs` and your question." in block
+    assert "`c0` (text)" in block
+
+
+@pytest.mark.parametrize("size", [10, 300, 900])
+def test_the_block_with_columns_fits_its_budget(size):
+    names = [f"t{i}" for i in range(table_context.TABLES_SHOWN)]
+    cols = [{"name": f"col{i}", "type": "Int64", "description": "y" * size} for i in range(60)]
+    block = render([with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names])
+    assert len(block) <= table_context.MAX_CHARS
+
