@@ -114,6 +114,16 @@ def test_the_environment_cannot_widen_what_the_server_reaches(started, home, pla
     assert env["INFINO_MCP_ASK"] == "1"
 
 
+def test_the_ask_tool_is_on_unless_the_block_turns_it_off(started, home):
+    """Every start offers `infino_ask` (where the account has the agent
+    tools); the `env` block may turn it off."""
+    mcp_launch.launch(config, local)
+    assert started["env"]["INFINO_MCP_ASK"] == "1"
+    home.setenv("INFINO_MCP_ASK", "0")
+    mcp_launch.launch(config, local)
+    assert started["env"]["INFINO_MCP_ASK"] == "0"
+
+
 def test_the_config_block_wins_over_the_profiles_env_file_for_the_tools_too(started, home, tmp_path):
     """`hermes infino mcp` is Hermes's own command line: as it starts, it loads
     the profile's .env over the environment Hermes started it with (the config

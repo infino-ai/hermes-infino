@@ -56,7 +56,8 @@ first.
 - INFINO_EMBED_TRANSCRIPTS   `on` has the cloud's `conversations` and `traces`
                              made with an embedding column, so they are found
                              by meaning as well as by their words (default
-                             off: keyword only). Decided when each table is
+                             off: keyword only; the installer turns it
+                             on). Decided when each table is
                              made, by the first machine that syncs to it: the
                              largest tables by far, embedding every message
                              and tool result, and an embedding outage holds
