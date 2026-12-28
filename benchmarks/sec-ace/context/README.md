@@ -38,7 +38,7 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 - `host`: the machine that reported the event. `source`: the file or feed it came from. `sourcetype`: the Splunk sourcetype.
 - `raw`: the full original event text. It always holds everything, including fields that have no column.
 
-The other columns are fields taken from the event, in lower snake case: `src_ip`, `dest_ip`, `dest_port`, `uri_path`, `http_user_agent`, `command_line`, `parent_command_line`. Nested JSON names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field that held several values is a JSON array as text. Tables without extra columns (for example syslog) have only `raw`.
+The other columns are fields taken from the event, in lower snake case: `src_ip`, `dest_ip`, `dest_port`, `uri_path`, `http_user_agent`, `command_line`, `parent_command_line`. Nested JSON names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field that held several values is a JSON array as text, or the values with ` | ` between them where the event repeats the field. Tables without extra columns (for example syslog) have only `raw`.
 
 ## Investigation tables
 
@@ -75,6 +75,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 
 ### `*_wineventlog`
 
+- A table has columns for its 250 most common fields. A rarer field is only in `raw`, so search `raw` for a field that has no column.
 - `event_code` says what happened: 4624 logon, 4625 failed logon, 4688 process started, 4689 process ended, 4720 account created, 4732 member added to a local group, 7045 service installed.
 - An `event_code` has a meaning only within its channel. The channel is in `source`, such as WinEventLog:Security.
 
@@ -124,6 +125,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 
 ### `hunt_*`, `chain_*`
 
+- The original log file has its own column names: `timestamp` is `@timestamp` there. In a query meant to run on the original file, use its names.
 - A MITRE ATT&CK tactic is the goal a technique serves. First identify the technique, then give a tactic MITRE ATT&CK lists for that exact technique. Do not give a tactic MITRE does not list for it, even if the attack as a whole had another goal.
 - The initial access technique is how the attacker first got into the network, and is one MITRE lists under Initial Access (TA0001). A user opening the file is User Execution, which belongs to Execution, not Initial Access.
 - Each table is its own investigation on its own network. Never combine tables.

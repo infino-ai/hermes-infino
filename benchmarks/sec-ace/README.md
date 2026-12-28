@@ -95,7 +95,7 @@ python 4_run.py my-run --only botsv1-q101     # try one first
 python 4_run.py my-run                        # then all of them
 ```
 
-If it stops, run the same command again and it carries on.
+It ends with an error that names any question that failed. Run the same command again to ask only those. A question that ran out of time is not asked again.
 
 **5. Grade.**
 
@@ -104,10 +104,12 @@ python 5_grade.py my-run
 python 5_grade.py my-run --missed     # also list the wrong answers
 ```
 
+A question that was asked and never finished counts as wrong. The score says so when some questions were not asked.
+
 ## How the agent is set up
 
 - **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes any other OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`.
-- **The question** is Cisco's wording. The one change is where the logs are: in Infino, instead of in Splunk or a file.
+- **The question** is Cisco's wording, with its rules for the form of the answer. Two things differ: the logs are in Infino instead of Splunk or a file, and the agent ends with a `FINAL ANSWER` line instead of calling Cisco's submit tool. Cisco's tips for its own search tools are left out.
 - **No looking things up.** The agent has no web tools, and its container can only find the model and Infino. The answers never go into the container or into Infino.
 - **Notes about the data.** [The notes](context/README.md) say how to read the logs, the way a security team would document its own. The prepare step writes each table's part into the README in its folder, and Infino reads it from there. They say nothing about any particular question. Edit them, then prepare and load again, to see what they change.
 - **Memory.** The plugin saves each session to the database, so later agents can search it. Load into a new database before a second full run, or it starts with the first run's sessions.

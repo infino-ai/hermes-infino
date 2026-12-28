@@ -22,6 +22,9 @@ echo $(($(date +%s) - start)) > /out/seconds.txt
 
 # An answer counts only if the agent had the Infino tools.
 tail -c +$((before + 1)) $log 2>/dev/null | grep -q "agent tools: on, ask: on" || { echo "the Infino tools did not start" >> /out/stderr.txt; code=90; }
-hermes infino sync > /out/sync.txt 2>&1
+
+# The session has to reach Infino, where the rest of the team reads it.
+for try in 1 2 3; do hermes infino sync > /out/sync.txt 2>&1 && saved=yes && break; sleep 5; done
+[ "${saved:-}" = yes ] || { echo "the session could not be saved to Infino, see sync.txt" >> /out/stderr.txt; code=91; }
 python3 -c "import sqlite3; sqlite3.connect('$H/state.db').backup(sqlite3.connect('/out/state.db'))"
 echo $code > /out/exit_code.txt
