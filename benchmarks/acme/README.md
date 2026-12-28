@@ -127,5 +127,11 @@ It lists which of the five decisions the answer links, the time, the tool calls 
 - **Model:** Claude Opus 5.5 at high reasoning, through OpenRouter, up to 60 turns. `MODEL=` takes any other OpenRouter model.
 - **The question** is asked as a user would ask it. For `files`, it starts with one line saying where the export is: "Our Gmail and Slack export is in ./mailbox." In `cloud`, the plugin tells Hermes where the data is.
 - **Tool search** is off, so Hermes sees the Infino tools' full descriptions. [Tools](../../docs/tools.md) has more.
-- **Memory.** Before each `cloud` run, `reset.py` drops the plugin's own tables in the database (memory, sessions and skills), so no run reads an earlier one's work. The mailbox tables stay.
+- **Memory** is on, as the plugin ships. A `cloud` run saves its memory, conversation and traces to the database, and the next run can recall them. To start a run with none of that, clear those rows in the benchmark's own database first. The mailbox tables stay as they are:
+
+  ```bash
+  for t in memory memory_history conversations traces; do
+    curl -X POST "$INFINO_URL/v1/delete/acme?table=$t&predicate=true" -H "Authorization: Bearer $INFINO_API_KEY"
+  done
+  ```
 - **Nothing else is added.** There's no prompt, skill or code for the question.

@@ -3,8 +3,7 @@
 # installers into runs/<run>/home.tpl. Each run starts from a fresh copy of that home.
 #
 #   files  Hermes on its own, over the mailbox as plain files (data/files/mailbox), with its own shell and file tools
-#   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on. Before each run the plugin's own
-#          tables in the database are dropped (reset.py), so no run reads an earlier one.
+#   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on, its memory on as shipped.
 #
 #   OPENROUTER_API_KEY=... [RUNS=1] [MODEL=anthropic/claude-opus-5.5] ./4_run.sh files <run>
 #   OPENROUTER_API_KEY=... INFINO_URL=... INFINO_API_KEY=... INFINO_DATABASE=acme [RUNS=1] ./4_run.sh cloud <run>
@@ -51,7 +50,6 @@ for i in $(seq 1 "${RUNS:-1}"); do
   hermes config set model.provider openrouter > /dev/null
   hermes config set tools.tool_search.enabled off > /dev/null
   if [ "$SETUP" = cloud ]; then
-    python3 "$HERE/reset.py"
     hermes config set mcp_servers.infino.env.INFINO_FLEET_URL "$INFINO_URL" > /dev/null
     hermes config set mcp_servers.infino.env.INFINO_FLEET_TEAM_DATABASE "$INFINO_DATABASE" > /dev/null
     hermes config set mcp_servers.infino.env.INFINO_FLEET_API_KEY '${INFINO_API_KEY}' > /dev/null
