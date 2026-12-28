@@ -12,7 +12,7 @@ Then start `hermes`, and [sign in](#sign-in) to share with your team.
 
 Hermes agents can already search team and company data. The question is how fast, at what cost, and whether you can check the answer.
 
-### Following a decision that changes
+### Example: Following a company decision that changes over time. What's the latest?
 
 A deal is approved, legal withdraws the approval, a smaller pilot replaces it, and the pilot is paused in Slack. Then someone forwards the original approval, and it looks like the deal is on. We put those five messages into a mailbox of 700,000 and asked Hermes: *"Where do we stand with Acme, and can we move forward?"*
 
@@ -26,7 +26,7 @@ A deal is approved, legal withdraws the approval, a smaller pilot replaces it, a
 
 Same model, same question, same data, one run each. The hard part is the pause: it's a Slack message that never mentions Acme, so looking for the name isn't enough. With Infino Cloud, Hermes followed the messages in date order, found it and linked all five decisions. [The messages, the queries and the full setup](docs/example-changing-decision.md).
 
-### Investigating a security incident
+### Example: Investigating a security incident
 
 [Sec-ACE](https://cisco-foundation-ai.github.io/sec-ace/) is Cisco's open benchmark for AI security agents. In its defense part, an agent gets the logs, network traffic or emails from an incident and answers questions about it. Hermes with Infino Cloud got **86.8%** of the 325 questions right. Cisco's best result is 76.6%, on the same model.
 
