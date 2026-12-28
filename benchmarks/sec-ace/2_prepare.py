@@ -2,7 +2,7 @@
 
     python 2_prepare.py [--jobs 4]
 
-Writes data/tables/<database>/<table>/*.parquet, data/questions.json (what the agent sees) and data/key.json (what only
+Writes data/tables/<table>/*.parquet, data/questions.json (what the agent sees) and data/key.json (what only
 the grader reads). Each job needs about 2 GB of memory.
 """
 import argparse, ast, collections, glob, json, os, re, shutil
@@ -14,7 +14,7 @@ import yaml
 from splunk_logs import finish_table, split_bucket
 
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
-SPLUNK, INVESTIGATIONS = "tables/sec_ace_splunk", "tables/sec_ace_investigations"
+TABLES = "tables"
 TURNS = 30
 
 
@@ -27,7 +27,7 @@ def prepare_splunk(jobs):
                if "/DISABLED-" not in path]  # Splunk doesn't search these either
     with Pool(jobs, maxtasksperchild=1) as pool:
         counts = sum(pool.imap_unordered(split_bucket, buckets), collections.Counter())
-        done = dict(pool.imap_unordered(finish_table, [(d, SPLUNK) for d in sorted(glob.glob("parts/*"))]))
+        done = dict(pool.imap_unordered(finish_table, [(d, TABLES) for d in sorted(glob.glob("parts/*"))]))
     wrong = [t for t, n in counts.items() if done[t] != n]
     assert not wrong, f"rows were lost in {wrong}"
     shutil.rmtree("parts")
@@ -69,12 +69,12 @@ def json_lines_to_parquet(job):
     types = {k: pa.bool_() if s == {bool} else pa.int64() if s == {int} else pa.float64() if s and s <= {int, float}
              else pa.string() for k, s in kinds.items()}
     schema = pa.schema(list(types.items()))
-    os.makedirs(f"{INVESTIGATIONS}/{table}", exist_ok=True)
+    os.makedirs(f"{TABLES}/{table}", exist_ok=True)
 
     def cell(v, kind):
         return v if v is None or not pa.types.is_string(kind) or isinstance(v, str) else json.dumps(v)
 
-    with pq.ParquetWriter(f"{INVESTIGATIONS}/{table}/0000.parquet", schema, compression="zstd") as writer:
+    with pq.ParquetWriter(f"{TABLES}/{table}/0000.parquet", schema, compression="zstd") as writer:
         batch = []
         def flush():
             writer.write_table(pa.table({k: pa.array([cell(r.get(k), t) for r in batch], t) for k, t in types.items()}, schema=schema))
@@ -98,8 +98,8 @@ def prepare_investigations(jobs):
     files.sort(key=lambda f: -os.path.getsize(f[0]))
     with Pool(jobs) as pool:
         pool.map(json_lines_to_parquet, files, chunksize=1)
-    os.makedirs(f"{INVESTIGATIONS}/network_flows", exist_ok=True)
-    pq.write_table(pa_csv.read_csv("defense/network-ids/files/flows.csv"), f"{INVESTIGATIONS}/network_flows/0000.parquet", compression="zstd")
+    os.makedirs(f"{TABLES}/network_flows", exist_ok=True)
+    pq.write_table(pa_csv.read_csv("defense/network-ids/files/flows.csv"), f"{TABLES}/network_flows/0000.parquet", compression="zstd")
     tables.update({"phishing-investigation": "mailbox", "network-ids": "network_flows"})
     print(f"Investigations: {len(tables)} tables")
     return tables
@@ -149,8 +149,8 @@ def splunk_question(version, config, scenario, i, q):
 def prepare_questions(tables):
     questions, key = [], []
 
-    def add(id, part, database, text, env, answer):
-        questions.append({"id": id, "part": part, "database": database, "text": text})
+    def add(id, part, text, env, answer):
+        questions.append({"id": id, "part": part, "text": text})
         key.append({**answer, "id": id, "env": env})
 
     for version in ("botsv1", "botsv2", "botsv3"):
@@ -158,7 +158,7 @@ def prepare_questions(tables):
         config = yaml.safe_load(open(f"{folder}/challenge.yaml"))
         scenario = yaml.safe_load(open(f"{folder}/scenario.yaml"))["summary"].strip()
         for i, q in enumerate(config["questions"], 1):
-            add(q["id"], "splunk", "sec_ace_splunk", splunk_question(version, config, scenario, i, q), folder, q)
+            add(q["id"], "splunk", splunk_question(version, config, scenario, i, q), folder, q)
     for path in sorted(glob.glob("defense/OTRF*/*/challenge.yaml")) + ["defense/network-ids/challenge.yaml", "defense/phishing-investigation/challenge.yaml"]:
         folder = os.path.dirname(path)
         name, config = os.path.basename(folder), yaml.safe_load(open(path))
@@ -169,7 +169,7 @@ def prepare_questions(tables):
             text += f"Budget for THIS question only: ~{TURNS} turns.\n\n{q.get('text') or q['question']}\n"
             text += TASK.format(where=f"the log for this scenario, which is in Infino as the table `{tables[name]}`")
             text += QUERY if q.get("grading") == "query_returns_match" else CONVENTIONS
-            add(f"{tables[name]}-{q.get('id', i)}", part, "sec_ace_investigations", text, folder, q)
+            add(f"{tables[name]}-{q.get('id', i)}", part, text, folder, q)
     json.dump(questions, open("questions.json", "w"), indent=1)
     json.dump(key, open("key.json", "w"), indent=1)
     print("Questions:", len(questions), dict(collections.Counter(q["part"] for q in questions)))

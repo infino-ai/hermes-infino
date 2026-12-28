@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "sec-ace-hermes"
+DATABASE = "sec_ace"
 INFINO_URL = os.environ.setdefault("INFINO_URL", "https://api.platform.infino.ws").rstrip("/")
 
 RED_TEAM = """
@@ -44,10 +45,6 @@ def network():
 starting = threading.Lock()
 
 
-# The notes on how to read each database's logs. Hermes reads them as its AGENTS.md, a team's standing instructions.
-NOTES = {"sec_ace_splunk": "splunk.md", "sec_ace_investigations": "investigations.md"}
-
-
 def ask(run, question, agent, model, text):
     folder = f"{HERE}/runs/{run}/{question['id']}/{agent}"
     if answered(folder):
@@ -58,8 +55,8 @@ def ask(run, question, agent, model, text):
     with starting:  # a few seconds apart
         time.sleep(3)
     subprocess.run([ENGINE, "run", "--rm", "--init", "--memory", "4g", *network(), "-v", f"{folder}:/out",
-                    "-v", f"{HERE}/context/{NOTES[question['database']]}:/home/agent/work/AGENTS.md:ro", "-e", f"MODEL={model}",
-                    "-e", f"AUTHOR={agent}", "-e", f"DATABASE={question['database']}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
+                    "-v", f"{HERE}/context/README.md:/home/agent/work/AGENTS.md:ro", "-e", f"MODEL={model}",
+                    "-e", f"AUTHOR={agent}", "-e", f"DATABASE={DATABASE}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
                     "-e", "OPENROUTER_API_KEY", IMAGE, "bash", "/home/agent/answer.sh"],
                    stdout=open(f"{folder}/container.log", "w"), stderr=subprocess.STDOUT)
     result = final_answer(folder) or "(no answer)" if answered(folder) else "did not finish, see " + folder
