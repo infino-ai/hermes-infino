@@ -44,19 +44,20 @@ The other columns are fields taken from the event, in lower snake case: `src_ip`
 
 - `hunt_01` to `hunt_26`: Windows event logs from one small network each, collected while one attack behaviour was carried out. Channels include Security, Sysmon, PowerShell and System.
 - `chain_01` to `chain_06`: logs of a longer attack with several stages.
-- `network_flows`: network flows measured by CICFlowMeter, one row per flow, with a `Label` column.
+- `network_flows`: network flows measured by CICFlowMeter, one row per flow, with a `label` column.
 - `mailbox`: a company mailbox, one row per email.
 
 ### Columns of the Windows logs
 
-Field names are the ones the logging software wrote. `Channel` is the Windows log an event came from and `EventID` the kind of event within it. `Message` is the full event text. The other columns are the values parsed from it, and each kind of event fills only its own. Column names are case-sensitive, so quote them in SQL: `"EventID"`, `"@timestamp"`.
+`channel` is the Windows log an event came from and `eventid` the kind of event within it. `message` is the full event text. The other columns are the values parsed from it, and each kind of event fills only its own.
+
+Column names in Infino are in lower case. The original log file writes them as the logging software did: `channel` is `Channel` there, `eventid` is `EventID`, `message` is `Message` and `timestamp` is `@timestamp`. Where the original has two columns that differ only in case, one of them has a number at the end in Infino, such as `version_2`.
 
 ## How to read the logs
 
 ### Every table
 
 - A row is one logged event, not one user, file, machine or attack. Count distinct values when asked how many of those there are.
-- A record with long text is stored as several rows, numbered from 0 in a `chunk` column. Where a table has one, add `chunk = 0` when you count or total records, and leave it out when you search the text.
 - One machine appears under several names: a short name, a full domain name, an IP address, in upper or lower case. Compare names without case and match on the short name.
 - The same action is often in several logs. Confirm an answer in a second log where one covers it, and trust the logs over what you remember.
 - Report a logged value, such as a path, address, hash or file name, exactly as the log records it, with its punctuation and symbols. Do not expand, shorten or reword it.
@@ -68,8 +69,8 @@ Field names are the ones the logging software wrote. `Channel` is the Windows lo
 
 ### `botsv1_*`, `botsv2_*`, `botsv3_*`
 
-- `time` is when the event happened, in UTC. Convert before answering in another time zone.
-- `raw` holds the whole original event. When no column has what you need, search `raw` before concluding it is not logged.
+- `time` is when the event happened, in UTC. Cut days in UTC, unless the question asks for another time zone.
+- `raw`, where present, holds the whole original event. When no column has what you need, search `raw` before concluding it is not logged.
 - The versions are separate environments. Never join or combine tables of different versions.
 
 ### `*_wineventlog`
@@ -95,9 +96,10 @@ Field names are the ones the logging software wrote. `Channel` is the Windows lo
 - A call failed when `error_code` is set. A row without it succeeded. `error_message` says what was refused.
 - `event_source` is the AWS service, `event_name` the call and `source_ipaddress` where it came from.
 
-### `*_stream_tcp`, `*_stream_http`, `*_stream_dns`, `*_stream_smtp`, `*_stream_ip`, `*_stream_udp`
+### `*_stream_*`
 
-- `src_ip` is the client that opened the connection and `dest_ip` the server. `bytes_in` is sent by the client and `bytes_out` by the server.
+- `src_ip` is the client that opened the connection and `dest_ip` the server. `bytes_in`, where present, is sent by the client and `bytes_out` by the server.
+- For total traffic, sum `bytes`, where present. It already holds `bytes_in` plus `bytes_out`, so never add those to it.
 
 ### `*_stream_smtp`
 
@@ -125,19 +127,22 @@ Field names are the ones the logging software wrote. `Channel` is the Windows lo
 - A MITRE ATT&CK tactic is the goal a technique serves. First identify the technique, then give a tactic MITRE ATT&CK lists for that exact technique. Do not give a tactic MITRE does not list for it, even if the attack as a whole had another goal.
 - The initial access technique is how the attacker first got into the network, and is one MITRE lists under Initial Access (TA0001). A user opening the file is User Execution, which belongs to Execution, not Initial Access.
 - Each table is its own investigation on its own network. Never combine tables.
-- A row is one Windows event. `EventID` says what kind and has a meaning only within its `Channel`. `Message` holds the full event text and its first line says what happened.
-- An "Operational" event ID means the `Channel` Microsoft-Windows-Sysmon/Operational, unless the question names another log, such as PowerShell or WMI-Activity.
-- `Hostname` is the machine the event happened on. `host`, where present, can be the server that collected it.
-- Each kind of event fills only its own columns. List the `Channel` and `EventID` pairs with counts first, then read the columns the relevant kind fills.
-- Follow a process by its GUID, since process numbers are reused.
+- A row is one Windows event. `eventid` says what kind and has a meaning only within its `channel`, so filter on both. `message`, where present, holds the full event text and its first line says what happened.
+- To count processes that started, keep the rows where `channel` is 'Microsoft-Windows-Sysmon/Operational' and `eventid` = 1. A process ended where `eventid` = 5 in the same channel.
+- The Security log records process starts too, where `channel` is 'Security' and `eventid` = 4688. Count from one of the two channels, never both, or a process can count twice.
+- Count processes by distinct `processguid`, where present. Windows reuses the numbers in `processid`.
+- `timestamp` and `utctime` are in UTC. `eventtime`, where present, is the machine's local time, hours behind UTC, so do not compare it with them.
+- An "Operational" event ID means the `channel` Microsoft-Windows-Sysmon/Operational, unless the question names another log, such as PowerShell or WMI-Activity.
+- `hostname` is the machine the event happened on. `host`, where present, can be the server that collected it.
+- Each kind of event fills only its own columns. List the `channel` and `eventid` pairs with counts first, then read the columns the relevant kind fills.
 - Paths, program names and accounts vary in upper and lower case. Compare them in lower case.
 - Most events are normal background activity. Look for the program, target and access that do not fit it, and check them in the log before naming a technique.
 - Name the MITRE ATT&CK technique for what the log shows being done, with the sub-technique where one fits.
-- A detection query filters on `Channel`, `EventID` and the values that set the attack apart from normal activity. Run it and check that it returns the attack events and not most of the log.
+- A detection query filters on `channel`, `eventid` and the values that set the attack apart from normal activity. Run it and check that it returns the attack events and not most of the log.
 
 ### `network_flows`
 
-- A row is one network flow. `Label` is `Benign` or the name of the attack.
+- A row is one network flow. `label` is `Benign` or the name of the attack.
 
 ### `mailbox`
 
