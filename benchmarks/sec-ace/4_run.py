@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "sec-ace-hermes"
+DATABASE = "sec_ace"
+TIMED_OUT = "124"  # the exit code of `timeout`
 INFINO_URL = os.environ.setdefault("INFINO_URL", "https://api.platform.infino.ws").rstrip("/")
 
 RED_TEAM = """
@@ -31,8 +33,9 @@ def final_answer(folder):
     return found[-1].strip().strip("*`").strip() if found else ""
 
 
-def answered(folder):
-    return read(f"{folder}/exit_code.txt").strip() == "0"
+def finished(folder):
+    """The agent answered, or used up its time. Either way the question is not asked again."""
+    return read(f"{folder}/exit_code.txt").strip() in ("0", TIMED_OUT)
 
 
 def network():
@@ -44,36 +47,38 @@ def network():
 starting = threading.Lock()
 
 
-# The notes on how to read each database's logs. Hermes reads them as its AGENTS.md, a team's standing instructions.
-NOTES = {"sec_ace_splunk": "splunk.md", "sec_ace_investigations": "investigations.md"}
-
-
 def ask(run, question, agent, model, text):
     folder = f"{HERE}/runs/{run}/{question['id']}/{agent}"
-    if answered(folder):
-        return
+    if finished(folder):
+        return True
     os.makedirs(folder, exist_ok=True)
     os.chmod(folder, 0o777)  # the container's user writes here
     open(f"{folder}/question.txt", "w").write(text)
     with starting:  # a few seconds apart
         time.sleep(3)
     subprocess.run([ENGINE, "run", "--rm", "--init", "--memory", "4g", *network(), "-v", f"{folder}:/out",
-                    "-v", f"{HERE}/context/{NOTES[question['database']]}:/home/agent/work/AGENTS.md:ro", "-e", f"MODEL={model}",
-                    "-e", f"AUTHOR={agent}", "-e", f"DATABASE={question['database']}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
+                    "-e", f"MODEL={model}",
+                    "-e", f"AUTHOR={agent}", "-e", f"DATABASE={DATABASE}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
                     "-e", "OPENROUTER_API_KEY", IMAGE, "bash", "/home/agent/answer.sh"],
                    stdout=open(f"{folder}/container.log", "w"), stderr=subprocess.STDOUT)
-    result = final_answer(folder) or "(no answer)" if answered(folder) else "did not finish, see " + folder
-    print(f"{time.strftime('%H:%M:%S')} {question['id']} {agent} {read(folder + '/seconds.txt').strip()}s: {result[:100]}", flush=True)
+    result = final_answer(folder) or "(no answer)" if finished(folder) else "FAILED, see " + folder
+    print(f"{time.strftime('%H:%M:%S')} {question['id']} {agent} {read(folder + '/seconds.txt').strip()}s: {result[:200]}", flush=True)
+    return finished(folder)
 
 
 def investigate(args, question):
-    ask(args.run, question, "blue", args.model, question["text"])
-    if args.red_team:
-        blue = f"{HERE}/runs/{args.run}/{question['id']}/blue"
-        session = re.findall(r"session_id:\s*(\S+)", read(f"{blue}/stderr.txt"))
-        if answered(blue) and session:
-            text = question["text"] + RED_TEAM.format(answer=final_answer(blue) or "(no answer)", session=session[-1])
-            ask(args.run, question, "red", args.red_model or args.model, text)
+    """Ask the blue team, then the red team if there is one. Returns whether every agent finished."""
+    if not ask(args.run, question, "blue", args.model, question["text"]):
+        return False
+    if not args.red_team:
+        return True
+    blue = f"{HERE}/runs/{args.run}/{question['id']}/blue"
+    session = re.findall(r"session_id:\s*(\S+)", read(f"{blue}/stderr.txt"))
+    if not session:
+        print(f"{question['id']} red FAILED: the blue team left no session to read, see {blue}", flush=True)
+        return False
+    text = question["text"] + RED_TEAM.format(answer=final_answer(blue) or "(no answer)", session=session[-1])
+    return ask(args.run, question, "red", args.red_model or args.model, text)
 
 
 if __name__ == "__main__":
@@ -90,6 +95,10 @@ if __name__ == "__main__":
         if not os.environ.get(name):
             raise SystemExit(f"set {name} first")
     questions = [q for q in json.load(open(f"{HERE}/data/questions.json")) if any(fnmatch.fnmatch(q["id"], o) for o in args.only)]
+    if not questions:
+        raise SystemExit(f"no question's id matches {' '.join(args.only)}")
     print(f"{len(questions)} questions, {args.parallel} at a time")
     with ThreadPoolExecutor(args.parallel) as pool:
-        list(pool.map(lambda q: investigate(args, q), questions))
+        failed = [q["id"] for q, ok in zip(questions, pool.map(lambda q: investigate(args, q), questions)) if not ok]
+    if failed:
+        raise SystemExit(f"{len(failed)} questions FAILED: {' '.join(failed)}\nRun the same command again to ask only these.")

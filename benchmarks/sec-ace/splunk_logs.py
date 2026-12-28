@@ -342,6 +342,8 @@ def finish_table(job):
                     decimal[c] = decimal.get(c, True) and pc.all(pc.match_substring_regex(values, DECIMAL)).as_py()
         kind = lambda c: pa.int64() if whole[c] else pa.float64() if decimal[c] else pa.string()
         columns = sorted(c for c, n in filled.most_common(MAX_COLUMNS) if n)
+        if len(filled) > MAX_COLUMNS:
+            print(f"{table}: {len(filled) - MAX_COLUMNS} rare fields have no column and are only in `raw`", flush=True)
         schema = pa.schema([("time", UTC_MS), *((c, pa.string()) for c in BASE[1:]),
                             *((c, kind(c)) for c in columns), ("raw", pa.string())])
     os.makedirs(f"{out}/{table}", exist_ok=True)

@@ -49,21 +49,42 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 ./1_download.sh
 ```
 
-**2. Prepare.** Turns every log into a Parquet table, and splits the benchmark into `questions.json`, which the agent sees, and `key.json`, which only the grader reads. Splunk isn't needed: the script reads its files directly and checks the event counts against Splunk's own.
+**2. Prepare.** Turns every log into a Parquet table with its own README, and splits the benchmark into `questions.json`, which the agent sees, and `key.json`, which only the grader reads. Splunk isn't needed: the script reads its files directly and checks the event counts against Splunk's own.
 
 ```bash
 python 2_prepare.py
 ```
 
-**3. Load.** Copy the tables and their notes to your bucket, then load them. With Google Cloud:
+**3. Load.** Every table is a folder with its Parquet files and a README, which says what the table is and gives the rules for reading it. The prepare step wrote the READMEs from [the notes](context/README.md). Copy the folders to your bucket. With Google Cloud:
 
 ```bash
-gcloud storage cp -r data/tables context gs://my-bucket/sec-ace/
-export INFINO_API_KEY=inf_...
-python 3_load.py --bucket my-bucket
+gcloud storage cp -r data/tables/* gs://my-bucket/sec-ace/
 ```
 
-The script waits until every table is loaded and described. `python 3_load.py --grants` prints the identities to give read access to the bucket. If it prints none, ask for them in your issue.
+Give Infino read access to the bucket. This lists who to give it to. If it comes back empty, ask in your issue.
+
+```bash
+export INFINO_URL=https://api.platform.infino.ws INFINO_API_KEY=inf_...
+curl "$INFINO_URL/v1/storage/grants" -H "Authorization: Bearer $INFINO_API_KEY"
+```
+
+Make a database, then load everything with one hydrate call. Each folder becomes a table. Infino reads its README, chunks and embeds the text that needs it, builds the indexes and describes the table.
+
+```bash
+curl -X POST "$INFINO_URL/v1/databases" -H "Authorization: Bearer $INFINO_API_KEY" \
+  -H "content-type: application/json" -d '{"name": "sec_ace"}'
+
+curl -X POST "$INFINO_URL/v1/hydrate/sec_ace" -H "Authorization: Bearer $INFINO_API_KEY" \
+  -H "content-type: application/json" -d '{"source": {"kind": "bucket", "bucket": "my-bucket", "prefix": "sec-ace/"}}'
+```
+
+The reply names the plan. Use it to follow the load:
+
+```bash
+curl "$INFINO_URL/v1/hydrate/sec_ace?plan=<plan>" -H "Authorization: Bearer $INFINO_API_KEY"
+```
+
+[Loading data](../../docs/loading-data.md) has more on hydrate.
 
 **4. Run.** Build the agent's image once, then ask the questions, four at a time.
 
@@ -74,7 +95,7 @@ python 4_run.py my-run --only botsv1-q101     # try one first
 python 4_run.py my-run                        # then all of them
 ```
 
-If it stops, run the same command again and it carries on.
+It ends with an error that names any question that failed. Run the same command again to ask only those. A question that ran out of time is not asked again.
 
 **5. Grade.**
 
@@ -83,13 +104,15 @@ python 5_grade.py my-run
 python 5_grade.py my-run --missed     # also list the wrong answers
 ```
 
+A question that was asked and never finished counts as wrong. The score says so when some questions were not asked.
+
 ## How the agent is set up
 
 - **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes any other OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`.
-- **The question** is Cisco's wording. The one change is where the logs are: in Infino, instead of in Splunk or a file.
+- **The question** is Cisco's wording, with its rules for the form of the answer. Two things differ: the logs are in Infino instead of Splunk or a file, and the agent ends with a `FINAL ANSWER` line instead of calling Cisco's submit tool. Cisco's tips for its own search tools are left out.
 - **No looking things up.** The agent has no web tools, and its container can only find the model and Infino. The answers never go into the container or into Infino.
-- **Notes about the data.** Each database has a page that says how to read its logs, the way a security team would document its own. Infino gets it when the tables are loaded, and Hermes reads it as its `AGENTS.md`: [Splunk logs](context/splunk.md) and [investigations](context/investigations.md). The pages say nothing about any particular question. Edit them to see what they change.
-- **Memory.** The plugin saves each session to the database, so later agents can search it. Load into new databases before a second full run, or it starts with the first run's sessions.
+- **Notes about the data.** [The notes](context/README.md) say how to read the logs, the way a security team would document its own. The prepare step writes each table's part into the README in its folder, and Infino reads it from there. They say nothing about any particular question. Edit them, then prepare and load again, to see what they change.
+- **Memory.** The plugin saves each session to the database, so later agents can search it. Load into a new database before a second full run, or it starts with the first run's sessions.
 
 ## Set up a blue team and a red team
 
