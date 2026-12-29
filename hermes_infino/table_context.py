@@ -6,11 +6,16 @@ value is written in an answer. The model gets a card only by asking for one,
 and a question that names its table, or looks easy, is answered without
 asking. So a turn's recall also searches the team database's own tables for
 the turn's message, with the search behind `infino_describe_columns`, and the
-block says, for the best few, what a row is and the rules.
+block says, for the best few, what a row is, the rules and the columns.
 
-Columns are not in the block: `infino_describe_columns` returns those the
-question needs. The plugin's own tables (tables.py) are not searched, since
-instructions.py says how they are laid out.
+Each card the search returns carries its columns, and the service's note
+names the ones its ranking judged the question needs. The block lists those
+after the rules, as far as the budget reaches, so the model has them without
+having to ask; the table's other columns are one `infino_describe_columns`
+call away. A table the note names no column for gets no column line. What
+does not fit is named with the call that returns it. The plugin's own tables
+(tables.py) are not searched, since instructions.py says how they are laid
+out.
 
 A search that fails or is late says so in the block, with the call that
 returns what is missing: a model that is not told answers as if there were no
@@ -38,6 +43,8 @@ TABLES_SHOWN = 3
 MAX_CHARS = 8_000
 # Characters of a table's own description.
 ABOUT_CHARS = 300
+# Characters of a column's description in the block.
+COLUMN_CHARS = 120
 # Characters of the message searched with: its start and its end, since a long
 # message may name its table in either.
 QUESTION_CHARS = 3_000
@@ -52,10 +59,18 @@ NOT_ENABLED = 403
 NO_CARD_YET = 404
 
 HEADING = "## Tables for this question (Infino)"
+RULES_PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
+                  "reading them. The rules are the team's own: follow them when you query these tables and when you "
+                  "write the answer, unless the message says otherwise. infino_describe_columns with a table and "
+                  "your question returns its columns.")
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
             "reading them. The rules are the team's own: follow them when you query these tables and when you "
-            "write the answer, unless the message says otherwise. infino_describe_columns with a table and your "
-            "question returns its columns.")
+            "write the answer, unless the message says otherwise. The columns this message needs follow; "
+            "infino_describe_columns with a table and your question returns the others.")
+# What the service's note puts before the columns its ranking judged the
+# question needs: "<tables>. The columns judged to hold what it asks:
+# t: a, b; u: c." (agent-apis ask/src/ask/card_rank.rs, NOTE_COLUMNS).
+NOTE_COLUMNS = " The columns judged to hold what it asks: "
 MISSING = ("The search for the tables this message needs did not answer, so their rules are not shown here. Call "
            "infino_describe_columns with your question before your first query.")
 
@@ -74,10 +89,25 @@ def _clip(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rstrip() + "…"
 
 
-def render(cards: list[dict[str, Any]]) -> str:
+def judged_columns(note: Optional[str]) -> dict[str, set[str]]:
+    """Per table, the columns the service's ranking judged the message needs,
+    read from its `note`; empty when the note names none."""
+    if not note or NOTE_COLUMNS not in note:
+        return {}
+    judged: dict[str, set[str]] = {}
+    for part in note.split(NOTE_COLUMNS, 1)[1].strip().removesuffix(".").split("; "):
+        table, sep, names = part.partition(": ")
+        if sep:
+            judged[table.strip()] = {n.strip() for n in names.split(", ") if n.strip()}
+    return judged
+
+
+def render(cards: list[dict[str, Any]], judged: Optional[dict[str, set[str]]] = None) -> str:
     """The block for `cards`, best first; empty when there are none. A rule
-    several tables share is given once, naming them. What does not fit is
-    named, never left out in silence."""
+    several tables share is given once, naming them. Each table's columns in
+    `judged` (see [`judged_columns`]) follow the rules; a table with none gets
+    no column line. What does not fit is named, never left out in silence."""
+    judged = judged or {}
     cards = [c for c in cards if c.get("table")][:TABLES_SHOWN]
     if not cards:
         return ""
@@ -90,22 +120,101 @@ def render(cards: list[dict[str, Any]]) -> str:
             of_rule.setdefault(" ".join(str(rule).split()), []).append(card["table"])
     if of_rule:
         lines.append("Rules:")
-    # The heading, the preamble, each line's newline and room for the line
-    # naming what was cut all count against the budget.
+    # The heading, the preamble, each line's newline and room for the lines
+    # naming what was cut all count against the budget. A table whose columns
+    # do not fit keeps the line naming the call that lists them.
     more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
-    reserve = len(more.format(", ".join(c["table"] for c in cards)))
-    used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
+    entries = [_column_entries(card, judged.get(card["table"], set())) for card in cards]
+    kept = [_columns_fallback(card, entries[i]) for i, card in enumerate(cards)]
+    reserve = (len(more.format(", ".join(c["table"] for c in cards))) + 1
+               + sum(len(line) + 1 for line in kept if line))
+    preamble = PREAMBLE if any(entries) else RULES_PREAMBLE
+    used, cut = len(HEADING) + len(preamble) + 2 + sum(len(line) + 1 for line in lines), []
     for rule, named in of_rule.items():
         scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
         line = f"- {scope}{rule}"
         if used + len(line) + 1 + reserve > MAX_CHARS:
-            cut += [t for t in named if t not in cut]
+            cut += [t for t in dict.fromkeys(named) if t not in cut]
             continue
         lines.append(line)
         used += len(line) + 1
     if cut:
         lines.append(more.format(", ".join(cut)))
-    return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
+        used += len(lines[-1]) + 1
+    for i, card in enumerate(cards):
+        after = sum(len(line) + 1 for line in kept[i + 1:] if line)
+        line, used = _columns_line(card, entries[i], MAX_CHARS - used, after)
+        if line:
+            lines.append(line)
+    return f"{HEADING}\n{preamble}\n" + "\n".join(lines)
+
+
+def _short_type(kind: str) -> str:
+    kind = str(kind)
+    for prefix, short in (("LargeUtf8", "text"), ("Utf8", "text"), ("Int", "int"), ("UInt", "int"),
+                          ("Float", "float"), ("Decimal", "decimal"), ("Boolean", "bool"),
+                          ("Timestamp", "timestamp"), ("Date", "date"), ("List", "list"), ("LargeList", "list")):
+        if kind.startswith(prefix):
+            return short
+    return kind
+
+
+def _column_entries(card: dict[str, Any], keep: set[str]) -> list[str]:
+    """The card's columns named in `keep`, as the block names them, in the
+    card's order."""
+    entries = []
+    for column in card.get("schema") or []:
+        name = column.get("name")
+        if not name or name not in keep:
+            continue
+        kind = str(column.get("type") or "")
+        if kind.startswith("FixedSizeList"):
+            source = column.get("embedded_from") or []
+            entries.append(f"`{name}` (vector" + (f" of {', '.join(source)})" if source else ")"))
+            continue
+        about = _clip(str(column.get("description") or ""), COLUMN_CHARS)
+        entries.append(f"`{name}` ({_short_type(kind)})" + (f": {about}" if about else ""))
+    return entries
+
+
+def _columns_tail(table: str) -> str:
+    return "... {} more: infino_describe_columns with table `" + table + "` and your question."
+
+
+def _columns_fallback(card: dict[str, Any], entries: list[str]) -> str:
+    """The line a table keeps when none of its columns fits: the call that
+    lists them, so they are named as missing, never dropped in silence."""
+    if not entries:
+        return ""
+    return f"Columns of `{card['table']}`: " + _columns_tail(card["table"]).format(len(entries))
+
+
+def _columns_line(card: dict[str, Any], entries: list[str], room: int, reserve: int = 0) -> tuple[str, int]:
+    """The line listing `entries` in the order the card gives them (the
+    question's first), within `room` characters, and the budget used after it.
+    A vector column is named by what it embeds. Columns that do not fit are
+    counted, with the call that lists them; `reserve` characters stay free
+    after the line for the tables that follow."""
+    table = card["table"]
+    if not entries:
+        return "", MAX_CHARS - room
+    head = f"Columns of `{table}`: "
+    tail = _columns_tail(table)
+    shown: list[str] = []
+    for i, entry in enumerate(entries):
+        rest = len(entries) - i - 1
+        needed = (len(head) + len("; ".join(shown + [entry]))
+                  + (len(tail.format(rest)) + 1 if rest else 0) + 1)
+        if needed + reserve > room:
+            break
+        shown.append(entry)
+    if not shown:
+        line = _columns_fallback(card, entries)
+    else:
+        line = head + "; ".join(shown)
+        if len(shown) < len(entries):
+            line += " " + tail.format(len(entries) - len(shown))
+    return line, MAX_CHARS - room + len(line) + 1
 
 
 class TableContext:
@@ -131,8 +240,10 @@ class TableContext:
             return ""
         answer = self._cloud.table_cards(self._database, names, _searched(message))
         cards = json.loads(answer["cards"])
-        # One card alone comes as itself, several as a list.
-        return render(cards["tables"] if "tables" in cards else [cards])
+        # One card alone comes as itself, several as a list. Columns follow
+        # only where the note names them for the message.
+        return render(cards["tables"] if "tables" in cards else [cards],
+                      judged_columns(answer.get("note")))
 
     def start(self, message: str):
         """Begin the search; `finish` waits for it, so memory is recalled meanwhile."""
