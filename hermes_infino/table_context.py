@@ -9,10 +9,10 @@ the turn's message, with the search behind `infino_describe_columns`, and the
 block says, for the best few, what a row is, the rules and the columns.
 
 Each card the search returns carries its columns, the ones the question
-needs first, and the block lists them after the rules, as far as the budget
-reaches: the second half of what `infino_describe_columns` gives, without the
-model having to ask. What does not fit is named with the call that returns it. The plugin's own tables (tables.py) are not searched, since
-instructions.py says how they are laid out.
+needs first. When the service ranked the cards for the question, the block
+lists them after the rules, as far as the budget reaches: the second half of
+what `infino_describe_columns` gives, without the model having to ask. What
+does not fit is named with the call that returns it. The plugin's own tables (tables.py) are not searched, since instructions.py says how they are laid out.
 
 A search that fails or is late says so in the block, with the call that
 returns what is missing: a model that is not told answers as if there were no
@@ -56,6 +56,10 @@ NOT_ENABLED = 403
 NO_CARD_YET = 404
 
 HEADING = "## Tables for this question (Infino)"
+RULES_PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
+                  "reading them. The rules are the team's own: follow them when you query these tables and when you "
+                  "write the answer, unless the message says otherwise. infino_describe_columns with a table and "
+                  "your question returns its columns.")
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
             "reading them. The rules are the team's own: follow them when you query these tables and when you "
             "write the answer, unless the message says otherwise. Each table's columns follow, the ones this "
@@ -78,10 +82,12 @@ def _clip(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rstrip() + "…"
 
 
-def render(cards: list[dict[str, Any]]) -> str:
+def render(cards: list[dict[str, Any]], ranked: bool = True) -> str:
     """The block for `cards`, best first; empty when there are none. A rule
     several tables share is given once, naming them. What does not fit is
-    named, never left out in silence."""
+    named, never left out in silence. Columns follow only when `ranked`: the
+    search ranked them for the question rather than showing the cards as
+    stored."""
     cards = [c for c in cards if c.get("table")][:TABLES_SHOWN]
     if not cards:
         return ""
@@ -98,11 +104,12 @@ def render(cards: list[dict[str, Any]]) -> str:
     # naming what was cut all count against the budget. A table whose columns
     # do not fit keeps the line naming the call that lists them.
     more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
-    entries = [_column_entries(card) for card in cards]
-    kept = [_columns_fallback(card, entries[i]) for i, card in enumerate(cards)]
+    entries = [_column_entries(card) for card in cards] if ranked else []
+    kept = [_columns_fallback(card, entries[i]) for i, card in enumerate(cards)] if ranked else []
     reserve = (len(more.format(", ".join(c["table"] for c in cards))) + 1
                + sum(len(line) + 1 for line in kept if line))
-    used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
+    preamble = PREAMBLE if ranked else RULES_PREAMBLE
+    used, cut = len(HEADING) + len(preamble) + 2 + sum(len(line) + 1 for line in lines), []
     for rule, named in of_rule.items():
         scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
         line = f"- {scope}{rule}"
@@ -114,12 +121,13 @@ def render(cards: list[dict[str, Any]]) -> str:
     if cut:
         lines.append(more.format(", ".join(cut)))
         used += len(lines[-1]) + 1
-    for i, card in enumerate(cards):
-        after = sum(len(line) + 1 for line in kept[i + 1:] if line)
-        line, used = _columns_line(card, entries[i], MAX_CHARS - used, after)
-        if line:
-            lines.append(line)
-    return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
+    if ranked:
+        for i, card in enumerate(cards):
+            after = sum(len(line) + 1 for line in kept[i + 1:] if line)
+            line, used = _columns_line(card, entries[i], MAX_CHARS - used, after)
+            if line:
+                lines.append(line)
+    return f"{HEADING}\n{preamble}\n" + "\n".join(lines)
 
 
 def _short_type(kind: str) -> str:
@@ -212,8 +220,10 @@ class TableContext:
             return ""
         answer = self._cloud.table_cards(self._database, names, _searched(message))
         cards = json.loads(answer["cards"])
-        # One card alone comes as itself, several as a list.
-        return render(cards["tables"] if "tables" in cards else [cards])
+        # One card alone comes as itself, several as a list. Columns follow
+        # only when the search ranked them for the question.
+        return render(cards["tables"] if "tables" in cards else [cards],
+                      ranked=answer.get("ranked") is True)
 
     def start(self, message: str):
         """Begin the search; `finish` waits for it, so memory is recalled meanwhile."""

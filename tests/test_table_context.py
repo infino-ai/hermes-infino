@@ -138,6 +138,22 @@ def test_each_tables_columns_follow_its_rules():
     assert "infino_describe_columns" not in block
 
 
+def test_columns_follow_only_when_the_search_ranked_them(platform, team):
+    """A card shown as stored keeps its rules but not its columns: the
+    block pays for columns only when the search ranked them for the message."""
+    c = with_columns(card("orders", CENTS), {"name": "id", "type": "Int64"})
+    platform.cards = (200, {"cards": json.dumps(c), "ranked": False})
+    block = asked(team, "what did we sell?")
+    assert "Columns of `orders`" not in block
+    assert f"- {CENTS}" in block
+    assert table_context.RULES_PREAMBLE in block
+    platform.cards = (200, {"cards": json.dumps(c), "ranked": True})
+    ranked_block = asked(team, "what did we sell?")
+    assert "Columns of `orders`" in ranked_block
+    # Every column fits, so there is no call to name.
+    assert "infino_describe_columns" not in ranked_block
+
+
 def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
     wide = [{"name": f"c{i}", "type": "Utf8", "description": "x" * 100} for i in range(400)]
     block = render([with_columns(card("logs"), *wide)])
