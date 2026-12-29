@@ -9,7 +9,7 @@ context:
   engine: infino
 ```
 
-Hermes uses it from the next session on. Loading the plugin never sets it; without it, Hermes's built-in engine runs as before.
+The installer sets it, and Hermes uses it from the next session on. Loading the plugin alone never sets it; without it, Hermes's built-in engine runs as before.
 
 When a request would leave anything out, the engine first asks Infino for the agent's current step (its last message and the calls in it, or the ask it hasn't answered yet). The question is one SQL statement: a `hybrid_search` over `conversations`, filtered to this session in the same statement, graded for the step by the platform's triage pass (the same ranked search as `INFINO_RANK_RECALL`). The request is then:
 
