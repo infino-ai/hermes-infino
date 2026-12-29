@@ -103,6 +103,12 @@ def server_command(settings, server_js: str, node: str, local_db: str) -> tuple[
     if settings.signed_in:
         env = {**CLOUD_ENV, "INFINO_MCP_URI": f"{settings.url.rstrip('/')}/{settings.team_database}",
                "INFINO_API_KEY": settings.api_key}
+        # A platform named with http:// is a self-hosted install on a private
+        # network with no TLS: the plugin already sends the key to it over
+        # http, and the server refuses http:// to any host but this machine
+        # unless told it may (INFINO_MCP_ALLOW_HTTP), so it is told.
+        if settings.url.lower().startswith("http://"):
+            env["INFINO_MCP_ALLOW_HTTP"] = "1"
     else:
         env = {**LOCAL_ENV, "INFINO_MCP_URI": local_db}
     return [node, server_js], env

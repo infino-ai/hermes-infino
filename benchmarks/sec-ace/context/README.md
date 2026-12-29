@@ -27,9 +27,9 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 
 ### Companies
 
-- `botsv1`: Wayne Enterprises, August 2016. Its public website is imreallynotbatman.com. Two incidents: a website defacement and a ransomware infection on a workstation.
-- `botsv2`: Frothly, a brewery, August 2017 (domain froth.ly). Includes MySQL, Windows, Linux, macOS, firewall, email and web logs.
-- `botsv3`: Frothly, August 2018. Adds AWS (CloudTrail, VPC flow, ELB, S3, RDS), Microsoft 365, Azure AD, osquery, Code42 and Cisco ASA logs.
+- `botsv1`: Wayne Enterprises, August 2016. Its public website is imreallynotbatman.com. Two incidents: the Po1s0n1vy group defacing the website, and a Cerber ransomware infection on a workstation.
+- `botsv2`: Frothly, a brewery, August 2017 (domain froth.ly). Includes MySQL, Windows, Linux, macOS, firewall, email and web logs. The incident: spearphishing, then lateral movement inside the network.
+- `botsv3`: Frothly, August 2018. Adds AWS (CloudTrail, VPC flow, ELB, S3, RDS), Microsoft 365, Azure AD, osquery, Code42 and Cisco ASA logs. The incidents are in AWS: cryptomining, abuse of S3 storage and a compromised IAM account.
 
 ### Columns every Splunk table has
 
@@ -144,10 +144,14 @@ Column names in Infino are in lower case. The original log file writes them as t
 ### `network_flows`
 
 - A row is one network flow. `label` is `Benign` or the name of the attack.
+- The table has 500 flows. Its other 80 columns are numeric measurements of each flow.
 
 ### `mailbox`
 
-- A row is one email. `from_domain` is the sender's domain and `reply_to` where an answer goes. Phishing senders imitate a known company's domain with swapped or added characters.
+- A row is one email, with the columns `id`, `from_addr`, `from_domain`, `subject`, `reply_to`, `x_mailer` and `body`. There are 20,137 emails.
+- `from_domain` is the sender's domain and `reply_to` where an answer goes. A `reply_to` domain that differs from `from_domain` is a sign of spoofing.
+- Phishing senders imitate a known company's domain with swapped or added characters.
+- An `x_mailer` of PHPMailer or a bulk mail client, and an urgent subject line, are signs of phishing.
 
 ## What each investigation holds
 
