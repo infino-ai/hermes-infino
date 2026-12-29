@@ -78,8 +78,8 @@ customer and acts on accounts; the policy reader finds the procedure for each re
 reviews each support-agent turn that changes a record.
 
 The team's sessions on this conversation: support agent <session>; policy reader <session>; checker <session>. Read what
-is new in them since you last looked in the team's Infino database (SELECT role, content, tool_name, tool_args,
-tool_result FROM conversations WHERE session_id = '<session>' ORDER BY seq).
+is new in them since you last looked in the team's Infino database (SELECT seq, chunk, role, content, tool_name,
+tool_args, tool_result FROM conversations WHERE session_id = '<session>' ORDER BY seq, chunk).
 ```
 
 Then each agent's own part:
