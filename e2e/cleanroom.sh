@@ -78,6 +78,10 @@ step "4. config (docs/install.md step 3) and a model"
 "$HERMES" config set mcp_servers.infino.env.INFINO_TOOLS "$TOOLS" > /dev/null 2>&1
 "$HERMES" config set mcp_servers.infino.env.INFINO_CLIENT "$CLIENT" > /dev/null 2>&1
 "$HERMES" config set mcp_servers.infino.connect_timeout 120 > /dev/null 2>&1
+"$HERMES" config set mcp_servers.infino.supports_parallel_tool_calls true > /dev/null 2>&1
+"$HERMES" config set tools.tool_search.enabled off > /dev/null 2>&1
+"$HERMES" config set context.engine infino > /dev/null 2>&1
+"$HERMES" config set INFINO_EMBED_TRANSCRIPTS on > /dev/null 2>&1
 "$HERMES" config get mcp_servers.infino 2>&1 | tail -n 6
 mem() { "$HPY" "$S/memory_rows.py" "$HH"; }
 memfile() { cat "$HH/memories/MEMORY.md" 2>/dev/null; }

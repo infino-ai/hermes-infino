@@ -24,7 +24,7 @@ A deal is approved, legal withdraws the approval, a smaller pilot replaces it, a
 | Tool calls | 11 | 14 | **6** |
 | Cost | $0.63 | $0.57 | **$0.52** |
 
-Same model, same question, same data, one run each. The hard part is the pause: it's a Slack message that never mentions Acme, so looking for the name isn't enough. With Infino Cloud, Hermes followed the messages in date order, found it and linked all five decisions. [The messages, the queries and the full setup](docs/example-changing-decision.md).
+Same model, same question, same data, one run each. The hard part is the pause: it's a Slack message that never mentions Acme, so looking for the name isn't enough. With Infino Cloud, Hermes followed the messages in date order, found it and linked all five decisions. [The messages, the queries and the full setup](docs/example-changing-decision.md), or [run it yourself](benchmarks/acme/README.md).
 
 ### Example: Investigating a security incident
 
@@ -65,6 +65,7 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | --- | --- |
 | [How the plugin works](docs/how-it-works.md) | What it saves, recall before each turn, and the context engine for long sessions |
 | [Example: a decision that changes](docs/example-changing-decision.md) | The five messages, what Hermes did at each step, and its answer |
+| [Run the Acme test](benchmarks/acme/README.md) | Every step to run the decision example yourself, from an empty machine to a checked answer |
 | [Benchmark: Cisco's Sec-ACE](benchmarks/sec-ace/README.md) | Every step to run it yourself, from an empty machine to a score, with a blue team and red team option |
 | [Example: email and Slack](docs/example-email-and-slack.md) | The schema and the four queries Hermes ran over 700,000 messages |
 | [Results: email and Slack](docs/results.md) | Three questions over that mailbox, three runs each, with and without Infino |
@@ -75,7 +76,7 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | [Permissions](docs/permissions.md) | Team and personal databases, and a key of its own for every person and bot |
 | [Running a fleet](docs/fleet.md) | One team database for everyone, and cutting someone off |
 | [The Infino tools](docs/tools.md) | The search tools the agent gets, and which accounts get which |
-| [Smaller requests in long sessions](docs/context.md) | A context engine a profile can turn on, which sends what Infino ranks for the agent's current step instead of the session's earlier turns |
+| [Smaller requests in long sessions](docs/context.md) | The context engine the installer turns on, which sends what Infino ranks for the agent's current step instead of the session's earlier turns |
 | [What the plugin keeps, and where](docs/data.md) | How each table is filled, forgetting, encryption and sync |
 | [Settings](docs/settings.md) | Every setting, and which one wins |
 
