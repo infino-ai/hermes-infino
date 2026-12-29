@@ -116,9 +116,10 @@ A question that was asked and never finished counts as wrong. The score says so 
 
 ## Set up a blue team and a red team
 
-The agents share one Infino database, so a second agent can read everything the first one did. That makes a blue team and a red team one flag:
+The agents share one Infino database, so a second agent can read everything the first one did. That makes a blue team and a red team one flag. Each team signs in with its own key, as in [working as a team](../../docs/fleet.md#working-as-a-team), so make a second key, with `read` and `write`, for the red team:
 
 ```bash
+export INFINO_RED_API_KEY=inf_...
 python 4_run.py teams --only 'botsv1-*' --red-team
 python 5_grade.py teams                 # the blue team's answers
 python 5_grade.py teams --agent red     # the answers after the red team's challenge
@@ -132,7 +133,7 @@ flowchart LR
   r --> a["Final answer"]
 ```
 
-Each team is its own Hermes, and can use its own model: `--model` for blue, `--red-model` for red. The red team's instructions are the `RED_TEAM` text in [4_run.py](4_run.py). To add a team, give it its own instructions and call `ask()` again.
+Each team is its own Hermes, and can use its own model: `--model` for blue, `--red-model` for red. The red team's instructions are the `RED_TEAM` text in [4_run.py](4_run.py): they name the team, the blue team's session and the query that reads all of it. To add a team, give it its own instructions and call `ask()` again.
 
 ## Sources
 
