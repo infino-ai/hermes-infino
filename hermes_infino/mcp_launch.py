@@ -62,6 +62,10 @@ from pathlib import Path
 # key may see, so never the personal one. Not signed in, it is pointed at the
 # team tables' folder, and the personal folder beside it is not in its reach.
 LOCAL_ENV = {"INFINO_MCP_READ_ONLY": "1"}
+# The server's extras every start turns on: `infino_ask`, which the server
+# offers only an account with the agent tools. A default the `env` block may
+# turn off (INFINO_MCP_ASK: "0"), unlike the settings above.
+DEFAULT_ENV = {"INFINO_MCP_ASK": "1"}
 CLOUD_ENV = {**LOCAL_ENV, "INFINO_MCP_SCOPE": "database"}
 # The setting naming the server's `dist/index.js`, and the one that named the
 # tools' server before it (now the chunker alone, chunks.py).
@@ -204,10 +208,10 @@ def launch(config, local, *, from_config: bool = True) -> None:
         sys.exit(no_server(os.environ))
     argv, env = server_command(settings, server_js, node_command(), str(store.path))
     sys.stdout.flush()
-    # The model's settings are defaults the environment may override; the
+    # The extras and the model's settings are defaults the environment may override; the
     # launcher's own come last: nothing in the environment it was started
     # with widens what the server reaches or lets it write.
-    os.execvpe(argv[0], argv, {**model_env(settings, _embed_of(config)), **os.environ, **env})
+    os.execvpe(argv[0], argv, {**DEFAULT_ENV, **model_env(settings, _embed_of(config)), **os.environ, **env})
 
 
 def main() -> None:
