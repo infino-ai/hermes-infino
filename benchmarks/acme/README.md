@@ -39,7 +39,7 @@ You can run it two ways:
 ## What you need
 
 - **A Linux machine** with 8 GB of memory, 10 GB of free disk, Python 3.11 or newer, `git` and `curl`.
-- **An [OpenRouter](https://openrouter.ai) key** for the model. A run cost us $0.42 in model spend with `cloud` and $0.63 with `files`.
+- **An [Anthropic](https://console.anthropic.com) API key** for the model. A run cost us $0.42 in model spend with `cloud` and $0.63 with `files`.
 
 For `cloud`, also:
 
@@ -107,7 +107,7 @@ curl "$INFINO_URL/v1/hydrate/acme?plan=<plan>" -H "Authorization: Bearer $INFINO
 **4. Ask.** The first run installs Hermes, and for `cloud` the Infino plugin, each by its own installer. Every run then starts from a clean copy of that install.
 
 ```bash
-export OPENROUTER_API_KEY=sk-or-...
+export ANTHROPIC_API_KEY=sk-ant-...
 INFINO_DATABASE=acme ./4_run.sh cloud my-run     # Hermes with Infino
 ./4_run.sh files my-run                          # Hermes on its own
 ```
@@ -124,7 +124,7 @@ It lists which of the five decisions the answer links, the time, the tool calls 
 
 ## How Hermes is set up
 
-- **Model:** Claude Opus 5.5 at high reasoning, through OpenRouter, up to 60 turns. `MODEL=` takes any other OpenRouter model.
+- **Model:** Claude Opus 5.5 at high reasoning, on the Anthropic API, up to 60 turns. For any other model, set `PROVIDER=openrouter`, `OPENROUTER_API_KEY` and `MODEL=` to an OpenRouter model.
 - **The question** is asked as a user would ask it. For `files`, it starts with one line saying where the export is: "Our Gmail and Slack export is in ./mailbox." In `cloud`, the plugin tells Hermes where the data is.
 - **Tool search** is off, so Hermes sees the Infino tools' full descriptions. [Tools](../../docs/tools.md) has more.
 - **Memory** is on, as the plugin ships. A `cloud` run saves its memory, conversation and traces to the database, and the next run can recall them. To start a run with none of that, clear those rows in the benchmark's own database first. The mailbox tables stay as they are:
