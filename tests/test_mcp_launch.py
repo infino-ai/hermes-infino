@@ -96,6 +96,20 @@ def test_signed_in_through_the_environment_starts_it_on_the_cloud(started, home,
     assert not local.LocalStore.under(config.state_dir(tmp_path)).has_vectors()
 
 
+@pytest.mark.parametrize("url, allowed", [("http://10.128.0.50:9100", "1"), ("https://api.platform.infino.ws", None)])
+def test_a_platform_named_with_http_lets_the_server_use_http(started, home, url, allowed):
+    """A self-hosted install on a private network serves plain http on a
+    private address; the server refuses that unless told it may, and the
+    plugin already talks to the URL it was given."""
+    home.delenv("INFINO_MCP_ALLOW_HTTP", raising=False)
+    home.setenv("INFINO_API_KEY", "the-key")
+    home.setenv("INFINO_TEAM_DATABASE", TEAM_DB)
+    home.setenv("INFINO_URL", url)
+    mcp_launch.launch(config, local)
+    assert started["env"]["INFINO_MCP_URI"] == f"{url}/{TEAM_DB}"
+    assert started["env"].get("INFINO_MCP_ALLOW_HTTP") == allowed
+
+
 @pytest.mark.parametrize("signed_in", [False, True])
 def test_the_environment_cannot_widen_what_the_server_reaches(started, home, platform, tmp_path, signed_in):
     """The `env` block reaches the server too (the block may turn on one of its

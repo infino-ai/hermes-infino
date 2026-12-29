@@ -30,7 +30,7 @@ Signing in with `hermes infino login` sets the key, team database and URL, and t
 | `INFINO_API_KEY` | The Infino API key for this person or bot. |
 | `INFINO_TEAM_DATABASE` | The team's database. |
 | `INFINO_PERSONAL_DATABASE` | Your own database. `login` creates one. Leave it unset for bots and shared profiles. If it names the team database, it counts as not set. |
-| `INFINO_URL` | The Infino Cloud URL (default `https://api.platform.infino.ws`). |
+| `INFINO_URL` | The Infino platform URL (default Infino Cloud, `https://api.platform.infino.ws`). A self-hosted install on a private network may serve `http://` on a private address: the Infino tools then use that address over http too. |
 | `INFINO_AUTHOR` | Who this profile's messages and memories are from, when Hermes doesn't say (default: the profile's name, on every surface, never the machine's user id). In a chat, the sender is the author. |
 | `INFINO_FLEET_API_KEY`, `INFINO_FLEET_TEAM_DATABASE`, `INFINO_FLEET_URL` | The key, team database and URL, written in the `env` block (see [Running a fleet](fleet.md)). They come before every other setting of the same kind. A key here is used by every profile that reads the block, so give each person and bot a key of its own instead. |
 
