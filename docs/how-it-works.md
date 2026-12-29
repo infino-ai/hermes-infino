@@ -27,7 +27,7 @@ Hermes sends the whole session history with every model request. An agent that r
 
 **This is what makes recall work in long sessions.** Every earlier turn stays whole in Infino, so the agent can find the detail it needs many steps later.
 
-**Each turn also starts with the tables it needs.** Signed in, before the model's first call, the plugin searches your team database's own tables with the message and puts the best few in front of the model: what a row is, the rules for reading the table, and its columns, the ones the message needs first. So the rules your team writes reach every question, not only the ones where the agent asks for a table's description. If the search doesn't answer in time, the model is told so and which call returns the rules.
+**Each turn also starts with the tables it needs.** Signed in, before the model's first call, the plugin searches your team database's own tables with the message and puts the best few in front of the model: what a row is, the rules for reading the table, and the columns the search judged the message needs. So the rules your team writes reach every question, not only the ones where the agent asks for a table's description. If the search doesn't answer in time, the model is told so and which call returns the rules.
 
 On top of memory, the plugin can also be Hermes's context engine, in place of Hermes's built-in one. Every message and tool result is already in Infino, so each request carries the system prompt, the previous exchange and the current turn, plus what Infino finds for the current step. Older turns stay in Infino and are searched, not re-sent. It runs in [our code reviewer](example-code-review.md), and the installer turns it on (`context.engine: infino`).
 

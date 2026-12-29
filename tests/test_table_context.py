@@ -123,14 +123,26 @@ def with_columns(c: dict, *columns: dict) -> dict:
     return {**c, "schema": list(columns)}
 
 
+def all_judged(cards: list[dict]) -> dict[str, set[str]]:
+    """Every column of `cards`, as if the note named them all."""
+    return {c["table"]: {col["name"] for col in c.get("schema", [])} for c in cards}
+
+
+def note(tables: str, columns: str = "") -> str:
+    """A note as the service writes it (agent-apis ask/src/ask/card_rank.rs)."""
+    text = f"Notes for this question - the tables ranked for it, most relevant first: {tables}."
+    return text + (f"{table_context.NOTE_COLUMNS}{columns}." if columns else "")
+
+
 def test_each_tables_columns_follow_its_rules():
     """The columns the card carries reach the model with the rules, so it
     need not ask for them: name, kind and what each holds; a vector by what
     it embeds."""
-    block = render([with_columns(card("policies", "Group rows by id and order by chunk."),
-                                 {"name": "id", "type": "LargeUtf8", "description": "The document's id"},
-                                 {"name": "chunk", "type": "Int32", "description": "Order of the part in its document"},
-                                 {"name": "emb", "type": "FixedSizeList(768 x Float32)", "embedded_from": ["title", "content"]})])
+    cards = [with_columns(card("policies", "Group rows by id and order by chunk."),
+                          {"name": "id", "type": "LargeUtf8", "description": "The document's id"},
+                          {"name": "chunk", "type": "Int32", "description": "Order of the part in its document"},
+                          {"name": "emb", "type": "FixedSizeList(768 x Float32)", "embedded_from": ["title", "content"]})]
+    block = render(cards, all_judged(cards))
     assert "Columns of `policies`: `id` (text): The document's id; `chunk` (int): Order of the part in its document; " \
            "`emb` (vector of title, content)" in block
     assert block.index("Group rows by id") < block.index("Columns of `policies`")
@@ -140,7 +152,8 @@ def test_each_tables_columns_follow_its_rules():
 
 def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
     wide = [{"name": f"c{i}", "type": "Utf8", "description": "x" * 100} for i in range(400)]
-    block = render([with_columns(card("logs"), *wide)])
+    cards = [with_columns(card("logs"), *wide)]
+    block = render(cards, all_judged(cards))
     assert len(block) <= table_context.MAX_CHARS
     assert "more: infino_describe_columns with table `logs` and your question." in block
     assert "`c0` (text)" in block
@@ -150,7 +163,8 @@ def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
 def test_the_block_with_columns_fits_its_budget(size):
     names = [f"t{i}" for i in range(table_context.TABLES_SHOWN)]
     cols = [{"name": f"col{i}", "type": "Int64", "description": "y" * size} for i in range(60)]
-    block = render([with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names])
+    cards = [with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names]
+    block = render(cards, all_judged(cards))
     assert len(block) <= table_context.MAX_CHARS
 
 
@@ -160,9 +174,48 @@ def test_a_table_whose_columns_do_not_fit_still_names_the_call(size):
     # all: each still names the call that lists its columns.
     names = [f"t{i}" for i in range(table_context.TABLES_SHOWN)]
     cols = [{"name": f"col{i}", "type": "Int64", "description": "y" * size} for i in range(60)]
-    block = render([with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names])
+    cards = [with_columns(card(t, *(f"{t} {i} " + "x" * size for i in range(10))), *cols) for t in names]
+    block = render(cards, all_judged(cards))
     assert len(block) <= table_context.MAX_CHARS
     for t in names:
         assert f"Columns of `{t}`" in block
         assert f"infino_describe_columns with table `{t}` and your question." in block
 
+
+
+def test_only_the_columns_the_note_names_follow():
+    """The block lists the columns the service judged the message needs, in
+    the card's order, and points at the call for the others; a table the
+    note names none for gets no column line."""
+    cards = [with_columns(card("policies"),
+                          {"name": "id", "type": "LargeUtf8", "description": "The document's id"},
+                          {"name": "chunk", "type": "Int32"},
+                          {"name": "content", "type": "LargeUtf8", "description": "The policy text"}),
+             with_columns(card("owners"), {"name": "name", "type": "Utf8"})]
+    block = render(cards, {"policies": {"content", "id"}})
+    assert "Columns of `policies`: `id` (text): The document's id; `content` (text): The policy text" in block
+    assert "`chunk`" not in block and "Columns of `owners`" not in block
+    assert table_context.PREAMBLE in block
+
+
+def test_no_column_follows_when_the_note_names_none():
+    cards = [with_columns(card("orders", CENTS), {"name": "id", "type": "Int64"})]
+    block = render(cards)
+    assert "Columns of" not in block and f"- {CENTS}" in block
+    assert table_context.RULES_PREAMBLE in block
+
+
+def test_the_note_names_the_columns_per_table():
+    assert table_context.judged_columns(note("policies, owners", "policies: content, id; owners: name")) == {
+        "policies": {"content", "id"}, "owners": {"name"}}
+    assert table_context.judged_columns(note("policies")) == {}
+    assert table_context.judged_columns(None) == {}
+
+
+def test_the_columns_come_from_the_services_note(platform, team):
+    c = with_columns(card("orders", CENTS), {"name": "id", "type": "Int64"}, {"name": "total", "type": "Int64"})
+    platform.cards = (200, {"cards": json.dumps(c), "note": note("orders", "orders: total")})
+    block = asked(team, "what did we sell?")
+    assert "Columns of `orders`: `total` (int)" in block and "`id`" not in block
+    platform.cards = (200, {"cards": json.dumps(c), "note": note("orders")})
+    assert "Columns of" not in asked(team, "and refunds?")

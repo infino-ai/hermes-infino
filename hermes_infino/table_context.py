@@ -8,12 +8,14 @@ asking. So a turn's recall also searches the team database's own tables for
 the turn's message, with the search behind `infino_describe_columns`, and the
 block says, for the best few, what a row is, the rules and the columns.
 
-Each card the search returns carries its columns, the ones the question
-needs first, and the block lists them after the rules, as far as the budget
-reaches: the second half of what `infino_describe_columns` gives, without the
-model having to ask. What does not fit is named with the call that returns
-it. The plugin's own tables (tables.py) are not searched, since
-instructions.py says how they are laid out.
+Each card the search returns carries its columns, and the service's note
+names the ones its ranking judged the question needs. The block lists those
+after the rules, as far as the budget reaches, so the model has them without
+having to ask; the table's other columns are one `infino_describe_columns`
+call away. A table the note names no column for gets no column line. What
+does not fit is named with the call that returns it. The plugin's own tables
+(tables.py) are not searched, since instructions.py says how they are laid
+out.
 
 A search that fails or is late says so in the block, with the call that
 returns what is missing: a model that is not told answers as if there were no
@@ -57,10 +59,18 @@ NOT_ENABLED = 403
 NO_CARD_YET = 404
 
 HEADING = "## Tables for this question (Infino)"
+RULES_PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
+                  "reading them. The rules are the team's own: follow them when you query these tables and when you "
+                  "write the answer, unless the message says otherwise. infino_describe_columns with a table and "
+                  "your question returns its columns.")
 PREAMBLE = ("The tables of the team's Infino database a search ranked best for this message, and the rules for "
             "reading them. The rules are the team's own: follow them when you query these tables and when you "
-            "write the answer, unless the message says otherwise. Each table's columns follow, the ones this "
-            "message needs first.")
+            "write the answer, unless the message says otherwise. The columns this message needs follow; "
+            "infino_describe_columns with a table and your question returns the others.")
+# What the service's note puts before the columns its ranking judged the
+# question needs: "<tables>. The columns judged to hold what it asks:
+# t: a, b; u: c." (agent-apis ask/src/ask/card_rank.rs, NOTE_COLUMNS).
+NOTE_COLUMNS = " The columns judged to hold what it asks: "
 MISSING = ("The search for the tables this message needs did not answer, so their rules are not shown here. Call "
            "infino_describe_columns with your question before your first query.")
 
@@ -79,10 +89,25 @@ def _clip(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rstrip() + "…"
 
 
-def render(cards: list[dict[str, Any]]) -> str:
+def judged_columns(note: Optional[str]) -> dict[str, set[str]]:
+    """Per table, the columns the service's ranking judged the message needs,
+    read from its `note`; empty when the note names none."""
+    if not note or NOTE_COLUMNS not in note:
+        return {}
+    judged: dict[str, set[str]] = {}
+    for part in note.split(NOTE_COLUMNS, 1)[1].strip().removesuffix(".").split("; "):
+        table, sep, names = part.partition(": ")
+        if sep:
+            judged[table.strip()] = {n.strip() for n in names.split(", ") if n.strip()}
+    return judged
+
+
+def render(cards: list[dict[str, Any]], judged: Optional[dict[str, set[str]]] = None) -> str:
     """The block for `cards`, best first; empty when there are none. A rule
-    several tables share is given once, naming them. What does not fit is
-    named, never left out in silence."""
+    several tables share is given once, naming them. Each table's columns in
+    `judged` (see [`judged_columns`]) follow the rules; a table with none gets
+    no column line. What does not fit is named, never left out in silence."""
+    judged = judged or {}
     cards = [c for c in cards if c.get("table")][:TABLES_SHOWN]
     if not cards:
         return ""
@@ -99,11 +124,12 @@ def render(cards: list[dict[str, Any]]) -> str:
     # naming what was cut all count against the budget. A table whose columns
     # do not fit keeps the line naming the call that lists them.
     more = "More rules did not fit: call infino_describe_columns with the table for all of them ({})."
-    entries = [_column_entries(card) for card in cards]
+    entries = [_column_entries(card, judged.get(card["table"], set())) for card in cards]
     kept = [_columns_fallback(card, entries[i]) for i, card in enumerate(cards)]
     reserve = (len(more.format(", ".join(c["table"] for c in cards))) + 1
                + sum(len(line) + 1 for line in kept if line))
-    used, cut = len(HEADING) + len(PREAMBLE) + 2 + sum(len(line) + 1 for line in lines), []
+    preamble = PREAMBLE if any(entries) else RULES_PREAMBLE
+    used, cut = len(HEADING) + len(preamble) + 2 + sum(len(line) + 1 for line in lines), []
     for rule, named in of_rule.items():
         scope = "" if len(named) == len(cards) else f"[{', '.join(named)}] "
         line = f"- {scope}{rule}"
@@ -120,7 +146,7 @@ def render(cards: list[dict[str, Any]]) -> str:
         line, used = _columns_line(card, entries[i], MAX_CHARS - used, after)
         if line:
             lines.append(line)
-    return f"{HEADING}\n{PREAMBLE}\n" + "\n".join(lines)
+    return f"{HEADING}\n{preamble}\n" + "\n".join(lines)
 
 
 def _short_type(kind: str) -> str:
@@ -133,12 +159,13 @@ def _short_type(kind: str) -> str:
     return kind
 
 
-def _column_entries(card: dict[str, Any]) -> list[str]:
-    """The card's columns as the block names them, in the card's order."""
+def _column_entries(card: dict[str, Any], keep: set[str]) -> list[str]:
+    """The card's columns named in `keep`, as the block names them, in the
+    card's order."""
     entries = []
     for column in card.get("schema") or []:
         name = column.get("name")
-        if not name:
+        if not name or name not in keep:
             continue
         kind = str(column.get("type") or "")
         if kind.startswith("FixedSizeList"):
@@ -213,8 +240,10 @@ class TableContext:
             return ""
         answer = self._cloud.table_cards(self._database, names, _searched(message))
         cards = json.loads(answer["cards"])
-        # One card alone comes as itself, several as a list.
-        return render(cards["tables"] if "tables" in cards else [cards])
+        # One card alone comes as itself, several as a list. Columns follow
+        # only where the note names them for the message.
+        return render(cards["tables"] if "tables" in cards else [cards],
+                      judged_columns(answer.get("note")))
 
     def start(self, message: str):
         """Begin the search; `finish` waits for it, so memory is recalled meanwhile."""
