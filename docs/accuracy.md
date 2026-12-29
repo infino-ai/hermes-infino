@@ -1,8 +1,8 @@
-# Improving accuracy of your agent queries
+# Improving accuracy of your agent queries: Rules
 
 [Back to the README](../README.md)
 
-An agent can find the right documents and still get the answer wrong: it adds a check the rules don't ask for, takes a customer's word for something the records should settle, or writes a value in a format the system won't take. The fix is a rule, in plain markdown. Infino gives every table's rules to the agent with the table's card, before each turn, so the agent reads them every time it uses the table.
+Improving accuracy for agents is an iterative process. An agent can find the right documents during retrieval and still get the answer wrong: it adds a check the rules don't ask for, takes a customer's word for something the records should settle, or writes a value in a format the system won't take. You can improve these decisions with rules that guide your agent on how to interpret your data or make decisions about your data. Infino gives every table's rules to the agent with the table's card, before each turn, so the agent reads them every time it uses the table.
 
 ```mermaid
 flowchart LR
