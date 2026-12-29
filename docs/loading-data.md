@@ -28,19 +28,60 @@ exports/
     0000.parquet
 ```
 
-**Write a README for every table.** Infino uses it to describe the table to the agent. Say what a row is, what the columns mean where the name doesn't tell, and the rules for getting numbers right, such as which rows to leave out of a count:
+## Each table's README
+
+Infino uses a table's README to describe the table to the agent. It says what a row is, what the columns mean where the name doesn't tell, and the rules for getting numbers right, such as which rows to leave out of a count.
+
+**If the data already has a data dictionary,** codebook or schema document, put it in the table's folder as it is. Infino reads these as documentation, not as data: any file ending in `.md`, `.markdown`, `.rst`, `.html`, `.htm` or `.rtf`, and any file with `readme`, `description`, `dictionary`, `codebook`, `documentation` or `data_card` in its name. It reads up to 48,000 characters of each.
+
+**If it doesn't, have an agent write one.** Point Hermes, or any coding agent, at the code that produces the data and give it these instructions:
+
+```text
+Write README.md for the table in <folder>.
+
+First find out how its rows are made. Read the code that writes this data:
+the exporter, ETL job, schema or migrations, and the application models.
+Then look at a few rows.
+
+Write Markdown in this shape:
+
+# <table name>
+One or two sentences: what the table holds, and what one row is.
+
+## Columns
+One bullet for each column whose name doesn't say what it means: units,
+time zone, what each code or value stands for, and when it is empty.
+Write column names in lower case, in backticks.
+
+## Rules
+One bullet for each rule needed to get answers right. Each rule names a
+column and says how to filter or count with it, for example:
+"Leave rows where `is_test` is true out of every count."
+
+Write only what is true of every row, as the code or the data shows it.
+Leave out guesses, example questions and answers.
+```
+
+The result looks like this:
 
 ```markdown
 # messages
 
 Every email and Slack message in the company. One row is one message.
 
+## Columns
+
 - `sent_at` is in UTC.
+- `channel` is the Slack channel. It's empty for email.
+
+## Rules
+
 - `is_test` marks messages from our own test accounts. Leave them out of every count.
-- `channel` is empty for email.
 ```
 
-A rule reaches the agent when it names a column and says how to filter or count with it, like the `is_test` rule above. Column names are in lower case in Infino, so write them that way: `EventID` in your files is `eventid`.
+A rule reaches the agent when it names a column and says how to filter or count with it, like the `is_test` rule above. Column names are in lower case in Infino, so write them that way: `EventID` in your files is `eventid`. Rules for how to act on the data, which you change as you test, go in the database's rules file: see [Getting answers right](accuracy.md).
+
+## Loading
 
 Then load them all:
 
