@@ -50,6 +50,46 @@ Write every value in the `env` block as text. YAML reads a bare `on`, `off`, `ye
 
 A profile uses the personal database from its `login` only while its key is the one it signed in with. With another key, it has no personal database unless you name one with `INFINO_PERSONAL_DATABASE`. Without one, its personal memory and personal work stay on that machine.
 
+## Working as a team
+
+Agents on one team database can split a job: one agent acts, and others look things up or check its work. Every message and tool call of every agent is in the team's `conversations` table as it happens, so the agents need nothing but their own work to share it. What they do need is to **read each other's work**: the plugin puts the relevant memories and table descriptions in front of each turn, and the context engine searches the agent's own session, but a teammate's conversation reaches an agent only when the agent queries it with the Infino tools. So each agent's instructions name its teammates and their sessions, and tell it when to read them.
+
+```mermaid
+flowchart LR
+  M["customer message"] --> R["policy reader<br/>writes out the procedure"]
+  R --> A["support agent<br/>reads what's new, replies, acts"]
+  A -- "after a turn that<br/>changed a record" --> C["checker<br/>reviews what's new"]
+  C -. "read before the next turn" .-> A
+  R & A & C --- I[("team database<br/>conversations")]
+```
+
+**Each agent keeps one session for the whole job.** Start each call with `hermes chat --resume <its session>`, so the agent remembers what it has already read and done, and only reads what is new. A new session per call starts with nothing, and reads everything again each time. A new session per call fits work that arrives as separate jobs, such as each new commit in [our code review](example-code-review.md), with the earlier sessions named in the prompt.
+
+**The agent that acts waits for the answers it needs.** In the example below, the support agent's turn on each message waits for the policy reader's answer on that message, and for the checker's review of its previous turn.
+
+**Name the team, the sessions and the reading in every prompt.** Give each agent its own key and its own `INFINO_AUTHOR` (see [Settings](settings.md#who-you-are-and-where-your-data-goes)). Then start each prompt with the team, each agent's job and the sessions, and say what to read before acting. An instruction to read "what you need" leaves it to the model, and it often doesn't look. For a support desk where one agent serves customers, one finds the procedures and one checks changes to accounts:
+
+Every prompt starts with:
+
+```text
+You are the <policy reader | support agent | checker> on a support team of three Hermes agents that share the team's
+Infino database, where every message and tool call of each agent is kept as it happens. The support agent serves the
+customer and acts on accounts; the policy reader finds the procedure for each request the customer raises; the checker
+reviews each support-agent turn that changes a record.
+
+The team's sessions on this conversation: support agent <session>; policy reader <session>; checker <session>. Read what
+is new in them since you last looked in the team's Infino database (SELECT seq, chunk, role, content, tool_name,
+tool_args, tool_result FROM conversations WHERE session_id = '<session>' ORDER BY seq, chunk).
+```
+
+Then each agent's own part:
+
+- **Policy reader**, on each customer message: `The customer just said: <message>. For each request in this message that you or the team have not already covered, find the procedure in the team's policy library and write it out: the ids of the governing documents, every step in order, each eligibility criterion to check against the customer's records, and the exact tool names and values the procedure gives. If the message raises no new request, say so. You never talk to the customer and never act on accounts.`
+- **Support agent**, on each customer message, after the policy reader: `Before you reply to this message or call a tool, read what is new in the policy reader's and the checker's sessions, and follow the procedures and corrections they give.` followed by the customer's message.
+- **Checker**, after each support-agent turn that changed a record: `Review what the support agent has done since your last review (all of it, if this is your first): tool calls that break a procedure, that nobody asked for or that use a wrong value, and requests not yet carried out. Write out what the support agent must fix or still do, or say that everything is right. You never talk to the customer and never act on accounts.`
+
+Only the support agent has the tools that change accounts. The policy reader and the checker have the Infino tools alone.
+
 ## Cutting someone off
 
 Revoke their key in the console, or have them run `hermes infino logout` on each machine. Their other machines, and everyone else's keys, keep working. To replace a key that may have leaked without signing out, run `hermes infino rotate`.

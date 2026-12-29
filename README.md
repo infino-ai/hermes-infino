@@ -71,10 +71,10 @@ The plugin saves every message, model call, tool call, memory and shared skill a
 | [Results: email and Slack](docs/results.md) | Three questions over that mailbox, three runs each, with and without Infino |
 | [Example: code review](docs/example-code-review.md) | Two Hermes agents, a reviewer and a fixer, working through one team database |
 | [Loading data](docs/loading-data.md) | Company data: one folder per table with its data and a README, how to have an agent write that README, then one `hydrate` call |
-| [Getting answers right: rules](docs/accuracy.md) | Rules in the table's README and in the database's rules file, which the agent gets before every turn, and how to write ones that fix wrong answers |
+| [Improving agent accuracy: Rules](docs/accuracy.md) | Rules in the table's README and in the database's rules file, which the agent gets before every turn, and how to write ones that fix wrong answers |
 | [The context layer](docs/context-layer.md) | The chunks, embeddings, indexes and table descriptions Infino builds for every table |
 | [Permissions](docs/permissions.md) | Team and personal databases, and a key of its own for every person and bot |
-| [Running a fleet](docs/fleet.md) | One team database for everyone, and cutting someone off |
+| [Running a fleet](docs/fleet.md) | One team database for everyone, agents working as a team, and cutting someone off |
 | [The Infino tools](docs/tools.md) | The search tools the agent gets, and which accounts get which |
 | [Smaller requests in long sessions](docs/context.md) | The context engine the installer turns on, which sends what Infino ranks for the agent's current step instead of the session's earlier turns |
 | [What the plugin keeps, and where](docs/data.md) | How each table is filled, forgetting, encryption and sync |
