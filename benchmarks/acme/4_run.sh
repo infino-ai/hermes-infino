@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Step 4: ask Hermes the question. Hermes, and for `cloud` the Infino plugin, are installed once by their own
-# installers into runs/<run>/home.tpl. Each run starts from a fresh copy of that home.
+# installers into runs/<run>/home, which is then kept as runs/<run>/home.tpl. Each run starts from a fresh copy of
+# it, put back at runs/<run>/home: Hermes records its install's absolute paths and starts only from there.
 #
 #   files  Hermes on its own, over the mailbox as plain files (data/files/mailbox), with its own shell and file tools
 #   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on, its memory on as shipped.
@@ -30,9 +31,9 @@ esac
 mkdir -p "$DIR"
 export GIT_TERMINAL_PROMPT=0
 
-install() {  # Hermes by its installer, then for cloud the plugin by its own
-  local home=$DIR/home.tpl
-  rm -rf "$home"
+install() {  # Hermes by its installer, then for cloud the plugin by its own, into the home every run uses
+  local home=$DIR/home
+  rm -rf "$home" "$DIR/home.tpl"
   mkdir -p "$home"
   curl -fsSL https://hermes-agent.nousresearch.com/install.sh -o "$DIR/hermes-install.sh"
   HOME=$home bash "$DIR/hermes-install.sh" --non-interactive --skip-browser > "$DIR/hermes-install.log" 2>&1 \
@@ -46,7 +47,8 @@ install() {  # Hermes by its installer, then for cloud the plugin by its own
     HOME=$home PATH=$home/.local/bin:$PATH INFINO_AUTHOR="Marcus Reid" bash "$DIR/infino-install.sh" --yes --no-login \
       > "$DIR/infino-install.log" 2>&1 || { tail -n 30 "$DIR/infino-install.log"; exit 1; }
   fi
-  touch "$home/.installed"
+  cp -a "$home" "$DIR/home.tpl"
+  touch "$DIR/home.tpl/.installed"
 }
 [ -f "$DIR/home.tpl/.installed" ] || install
 
