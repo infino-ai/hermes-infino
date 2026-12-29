@@ -1,4 +1,4 @@
-# Getting answers right: rules
+# Improving accuracy of your agent queries
 
 [Back to the README](../README.md)
 
