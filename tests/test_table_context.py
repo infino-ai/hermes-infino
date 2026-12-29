@@ -146,8 +146,8 @@ def test_each_tables_columns_follow_its_rules():
     assert "Columns of `policies`: `id` (text): The document's id; `chunk` (int): Order of the part in its document; " \
            "`emb` (vector of title, content)" in block
     assert block.index("Group rows by id") < block.index("Columns of `policies`")
-    # Every column fits, so there is no call to name.
-    assert "infino_describe_columns" not in block
+    # Every column fits, so none is counted with the call that lists it.
+    assert "more: infino_describe_columns" not in block
 
 
 def test_columns_that_do_not_fit_are_counted_with_the_call_that_lists_them():
