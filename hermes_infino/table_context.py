@@ -12,7 +12,9 @@ Each card the search returns carries its columns, the ones the question
 needs first. When the service ranked the cards for the question, the block
 lists them after the rules, as far as the budget reaches: the second half of
 what `infino_describe_columns` gives, without the model having to ask. What
-does not fit is named with the call that returns it. The plugin's own tables (tables.py) are not searched, since instructions.py says how they are laid out.
+does not fit is named with the call that returns it. The plugin's own tables
+(tables.py) are not searched, since instructions.py says how they are laid
+out.
 
 A search that fails or is late says so in the block, with the call that
 returns what is missing: a model that is not told answers as if there were no
