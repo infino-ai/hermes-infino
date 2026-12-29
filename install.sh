@@ -422,7 +422,18 @@ configure_tools() {
     run_hermes config set "mcp_servers.$MCP_NAME.env.INFINO_TOOLS" "$TOOLS_JS" </dev/null >/dev/null
     run_hermes config set "mcp_servers.$MCP_NAME.env.INFINO_CLIENT" "$CLIENT_JS" </dev/null >/dev/null
     run_hermes config set "mcp_servers.$MCP_NAME.connect_timeout" 120 </dev/null >/dev/null
+    run_hermes config set "mcp_servers.$MCP_NAME.supports_parallel_tool_calls" true </dev/null >/dev/null
     ok "mcp_servers.$MCP_NAME set in $(run_hermes config path 2>/dev/null || echo 'the Hermes config')"
+}
+
+# What the agent gets from Infino: the tools' whole descriptions up front, its
+# earlier turns from Infino in long sessions, and sessions found by meaning.
+configure_agent() {
+    step "Setting Hermes up to work from Infino"
+    run_hermes config set tools.tool_search.enabled off </dev/null >/dev/null
+    run_hermes config set context.engine infino </dev/null >/dev/null
+    run_hermes config set INFINO_EMBED_TRANSCRIPTS on </dev/null >/dev/null
+    ok "tool search off, Infino as the context engine, INFINO_EMBED_TRANSCRIPTS on (applies to tables made from now on)"
 }
 
 # The name set before (in the profile's .env), if any.
@@ -505,6 +516,7 @@ install() {
     install_tools
     install_plugin
     configure_tools
+    configure_agent
     # An earlier install kept the chunker in a package of its own. INFINO_CLIENT
     # names it until configure_tools runs, so remove it only afterwards.
     if [ -d "$CLIENT_DIR/node_modules/$OLD_CHUNKER_PACKAGE" ]; then
@@ -545,6 +557,10 @@ uninstall() {
         fi
         run_hermes config unset "mcp_servers.$MCP_NAME" </dev/null >/dev/null 2>&1 || true
         run_hermes config unset INFINO_AUTHOR </dev/null >/dev/null 2>&1 || true
+        # What configure_agent set, back to Hermes's defaults: without the plugin there is no infino engine.
+        for key in context.engine tools.tool_search.enabled INFINO_EMBED_TRANSCRIPTS; do
+            run_hermes config unset "$key" </dev/null >/dev/null 2>&1 || true
+        done
     fi
     rm -rf "$CLIENT_DIR"
     rm -f "$SETUP_PENDING"

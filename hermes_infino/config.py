@@ -56,12 +56,13 @@ first.
                              search
 - INFINO_EMBED_TRANSCRIPTS   the cloud's `conversations` and `traces` are made
                              with an embedding column, so they are found by
-                             meaning as well as by their words (default on).
-                             `off` makes them keyword only. Decided when each
-                             table is made, by the first machine that syncs to
-                             it: the largest tables by far, embedding every
-                             message and tool result, and an embedding outage
-                             holds up their sync
+                             meaning as well as by their words (default on;
+                             the installer sets it on). `off` makes them
+                             keyword only. Decided when each table is made, by
+                             the first machine that syncs to it: the largest
+                             tables by far, embedding every message and tool
+                             result, and an embedding outage holds up their
+                             sync
 - INFINO_PERSONAL_PROFILE    `on` makes this profile's conversations and traces
                              personal: kept in the personal database, or on
                              this machine, never the team's (default off). Any

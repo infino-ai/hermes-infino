@@ -152,6 +152,7 @@ def npm_calls(tmp_path: Path, old_chunker: bool) -> list[str]:
         'check_network() { :; }; ensure_hermes() { :; }; ensure_node() { :; }; '
         'install_plugin() { :; }; '
         'configure_tools() { echo configure_tools >> "$FAKE_NPM_LOG"; }; '
+        'configure_agent() { :; }; '
         'set_name() { :; }; check_install() { :; }; offer_login() { :; }; setup_hermes() { :; }; '
         'NPM="$FAKE_NPM"; install')
     subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, check=True)
@@ -172,3 +173,39 @@ def test_no_old_chunker_package_means_no_uninstall(tmp_path):
     assert any(call.startswith("install ") for call in calls)
     assert "configure_tools" in calls
     assert not any(call.startswith("uninstall") for call in calls)
+
+
+def hermes_calls(tmp_path: Path, *steps: str) -> list[str]:
+    """What install.sh asks `hermes` to do in `steps`, one line a call."""
+    script = INSTALL_SH.read_text()
+    functions = tmp_path / "install_functions.sh"
+    functions.write_text(script.rstrip()[: -len("main")])
+    log = tmp_path / "hermes.log"
+    hermes = tmp_path / "bin" / "hermes"
+    hermes.parent.mkdir(parents=True, exist_ok=True)
+    hermes.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+    hermes.chmod(0o755)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    env = {**os.environ, "HERMES_HOME": str(home), "INSTALL_FUNCTIONS": str(functions), "FAKE_HERMES": str(hermes)}
+    subprocess.run(["bash", "-c", 'source "$INSTALL_FUNCTIONS"; HERMES="$FAKE_HERMES"; ' + "; ".join(steps)],
+                   env=env, capture_output=True, text=True, check=True)
+    return log.read_text().splitlines()
+
+
+def test_the_install_sets_hermes_up_to_work_from_infino(tmp_path):
+    """The settings every install gets: the Infino tools' calls in parallel,
+    their whole descriptions up front, Infino as the context engine, and
+    conversations and traces found by meaning."""
+    calls = hermes_calls(tmp_path, "configure_tools", "configure_agent")
+    for setting in ("config set mcp_servers.infino.supports_parallel_tool_calls true",
+                    "config set tools.tool_search.enabled off",
+                    "config set context.engine infino",
+                    "config set INFINO_EMBED_TRANSCRIPTS on"):
+        assert setting in calls
+
+
+def test_the_uninstall_puts_back_what_the_install_set(tmp_path):
+    calls = hermes_calls(tmp_path, 'find_hermes() { HERMES="$FAKE_HERMES"; }', "ASSUME_YES=true", "uninstall")
+    for key in ("context.engine", "tools.tool_search.enabled", "INFINO_EMBED_TRANSCRIPTS", "mcp_servers.infino"):
+        assert f"config unset {key}" in calls
