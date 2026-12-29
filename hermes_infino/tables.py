@@ -101,10 +101,12 @@ MEMORY_SCHEMA = [
     {"name": "origin", "type": "utf8"},         # remember | builtin:memory | builtin:user
     {"name": CHAT, "type": "utf8"},             # the group chat it is kept for ("" or null: the team's or the person's)
     {"name": "created_ms", "type": "i64"},
-    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": [MEMORY_TEXT_COLUMN], "nullable": False},
+    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": [MEMORY_TEXT_COLUMN]},
 ]
 # No vector index is declared: the platform indexes an embedding column
-# (cosine) by itself and refuses a declaration for one.
+# (cosine) by itself and refuses a declaration for one. Nor is the embedding
+# column's nullability: the platform decides it, and builds differ on which
+# declaration they refuse.
 MEMORY_INDEXES = {"fts": [MEMORY_TEXT_COLUMN]}
 
 # `memory`'s columns, with when it was superseded, what superseded it, and the
@@ -114,7 +116,7 @@ HISTORY_SCHEMA = [f for f in MEMORY_SCHEMA if f["type"] != "embedding"] + [
     {"name": SUPERSEDED, "type": "i64"},
     {"name": SUPERSEDED_BY, "type": "large_utf8"},
     {"name": PRIOR_ROW_ID, "type": "utf8"},
-    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": [MEMORY_TEXT_COLUMN], "nullable": False},
+    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": [MEMORY_TEXT_COLUMN]},
 ]
 HISTORY_INDEXES = {"fts": [MEMORY_TEXT_COLUMN]}
 
@@ -149,7 +151,7 @@ CONVERSATIONS_SCHEMA = [
     {"name": "platform", "type": "utf8"},
     {"name": "created_ms", "type": "i64"},
     {"name": CHUNK, "type": "i64"},             # which chunk of a long message (chunks.py); 0 or null for the first
-    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["content", "tool_result"], "nullable": False},
+    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["content", "tool_result"]},
 ]
 CONVERSATIONS_INDEXES = {"fts": ["content", "tool_result"]}
 
@@ -175,7 +177,7 @@ TRACES_SCHEMA = [
     {"name": "author", "type": "utf8"},         # who the turn was for, as in `conversations`
     {"name": "profile", "type": "utf8"},
     {"name": "created_ms", "type": "i64"},
-    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["args", "result"], "nullable": False},
+    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["args", "result"]},
 ]
 TRACES_INDEXES = {"fts": ["name", "result"]}
 
@@ -188,7 +190,7 @@ SKILLS_SCHEMA = [
     {"name": "author", "type": "utf8"},
     {"name": "profile", "type": "utf8"},
     {"name": "created_ms", "type": "i64"},      # the newest row of a name is its current version
-    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["description", "content"], "nullable": False},
+    {"name": EMBEDDING_COLUMN, "type": "embedding", "source": ["description", "content"]},
 ]
 SKILLS_INDEXES = {"fts": ["description", "content"]}
 
