@@ -36,7 +36,7 @@ def test_team_tables_are_created(env, platform, tmp_path):
     make_manager(tmp_path)
     assert set(platform.databases[TEAM_DB]) == {*tables.ALL, *tables.CLOUD_ONLY}
     embedding = [f for f in platform.schemas[(TEAM_DB, tables.MEMORY)] if f["name"] == "embedding"][0]
-    assert embedding == {"name": "embedding", "type": "embedding", "source": ["content"], "nullable": False}
+    assert embedding == {"name": "embedding", "type": "embedding", "source": ["content"]}
     # The local copy has every table; signed in, the cloud embeds, so it carries no vectors.
     assert set(local(tmp_path).list_tables()) == set(tables.ALL)
     assert local(tmp_path).has_vectors() is False

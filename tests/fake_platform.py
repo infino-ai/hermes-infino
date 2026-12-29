@@ -397,6 +397,13 @@ class FakePlatform:
                 return 403, {"error": "embedding columns are not enabled for this account"}, None
             if self.no_embedding_server and any(f["type"] == "embedding" for f in body["schema"]):
                 return 400, {"error": NO_EMBEDDING_SERVER}, None
+            # The platform refuses an embedding column declared non-nullable
+            # (a row with no text has no vector); builds before it refused one
+            # declared nullable.
+            for f in body["schema"]:
+                if f["type"] == "embedding" and "nullable" in f:
+                    return 400, {"error": f'schema field "{f["name"]}" of type "embedding" cannot be '
+                                          f'{"non-nullable" if f["nullable"] is False else "nullable"}'}, None
             types = {f["name"]: f["type"] for f in body["schema"]}
             for column in (body.get("indexes") or {}).get("fts", []):
                 if types.get(column) != "large_utf8":  # the platform's rule for FTS columns
