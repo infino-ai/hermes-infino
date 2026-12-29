@@ -11,27 +11,36 @@ import pyarrow as pa
 import pyarrow.csv as pa_csv
 import pyarrow.parquet as pq
 import yaml
+from splunk_fields import flatten
 from splunk_logs import finish_table, split_bucket
 
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 TABLES = "tables"
 TURNS = 30
+SHARD_BYTES = 128 << 20  # of compressed journal: splitting fields is slower than reading, so big buckets share it
 
 
 # ---------------------------------------------------------------- logs
 
 def prepare_splunk(jobs):
     shutil.rmtree("parts", ignore_errors=True)
-    buckets = [(path.split("/")[1], os.path.dirname(os.path.dirname(path)), "parts")
-               for path in sorted(glob.glob("splunk/*/**/rawdata/journal.gz", recursive=True))
-               if "/DISABLED-" not in path]  # Splunk doesn't search these either
+    journals = sorted((path for path in glob.glob("splunk/*/**/rawdata/journal.gz", recursive=True)
+                       if "/DISABLED-" not in path),  # Splunk doesn't search these either
+                      key=os.path.getsize, reverse=True)  # the biggest first, so they don't finish last
+    buckets = [(path.split("/")[1], os.path.dirname(os.path.dirname(path)), "parts", shard, shards)
+               for path in journals
+               for shards in [max(1, round(os.path.getsize(path) / SHARD_BYTES))]
+               for shard in range(shards)]
     with Pool(jobs, maxtasksperchild=1) as pool:
         counts = sum(pool.imap_unordered(split_bucket, buckets), collections.Counter())
-        done = dict(pool.imap_unordered(finish_table, [(d, TABLES) for d in sorted(glob.glob("parts/*"))]))
-    wrong = [t for t, n in counts.items() if done[t] != n]
+        unsplit = sorted(f"{n} {t} {why}" for (t, why), n in counts.items() if why.startswith("can't"))
+        assert not unsplit, "events that can't be split:\n" + "\n".join(unsplit)
+        done = {t: n for t, n, _ in pool.imap_unordered(finish_table, [(d, TABLES) for d in sorted(glob.glob("parts/*"))])}
+    wrong = [t for (t, kind), n in counts.items() if kind == "rows" and done[t] != n]
     assert not wrong, f"rows were lost in {wrong}"
     shutil.rmtree("parts")
-    print(f"Splunk logs: {len(done)} tables, {sum(counts.values()):,} events")
+    events = sum(n for (t, kind), n in counts.items() if kind == "events" and not t.endswith("_index_times"))
+    print(f"Splunk logs: {len(done)} tables, {events:,} events, {sum(done.values()):,} rows")
 
 
 def grader_aliases():
@@ -47,13 +56,24 @@ def grader_aliases():
 def json_lines_to_parquet(job):
     source, table, aliases = job
     def rows():
+        """Every field its own column: nested objects are flattened (user.name), and a winlogbeat event's
+        event_data fields are columns of their own, as Cisco's grader reads them. One that clashes with a field
+        outside event_data keeps its path (event_data.Hostname)."""
         for line in open(source, encoding="utf-8", errors="replace"):
             if line.strip():
-                row = json.loads(line)
-                if isinstance(row.get("event_data"), dict):
-                    for k, v in row["event_data"].items():
-                        row.setdefault(k, v)
-                if "event_data" in row or "beat" in row:
+                event = json.loads(line)
+                winlogbeat = "event_data" in event or "beat" in event
+                event_data = event.pop("event_data", None)
+                row = {}
+                flatten(event, "", row)
+                if isinstance(event_data, dict):
+                    nested = {}
+                    flatten(event_data, "", nested)
+                    for k, v in nested.items():
+                        row[f"event_data.{k}" if k in row else k] = v
+                elif event_data is not None:
+                    row["event_data"] = event_data
+                if winlogbeat:
                     for old, new in aliases.items():
                         if old in row:
                             row.setdefault(new, row[old])
