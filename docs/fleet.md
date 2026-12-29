@@ -67,7 +67,7 @@ flowchart LR
 
 **The agent that acts waits for the answers it needs.** In the example below, the support agent's turn on each message waits for the policy reader's answer on that message, and for the checker's review of its previous turn.
 
-**Name the team, the sessions and the reading in every prompt.** Give each agent its own key and its own `INFINO_AUTHOR`, as above. Then start each prompt with the team, each agent's job and the sessions, and say what to read before acting. An instruction to read "what you need" leaves it to the model, and it often doesn't look. For a support desk where one agent serves customers, one finds the procedures and one checks changes to accounts:
+**Name the team, the sessions and the reading in every prompt.** Give each agent its own key and its own `INFINO_AUTHOR` (see [Settings](settings.md#who-you-are-and-where-your-data-goes)). Then start each prompt with the team, each agent's job and the sessions, and say what to read before acting. An instruction to read "what you need" leaves it to the model, and it often doesn't look. For a support desk where one agent serves customers, one finds the procedures and one checks changes to accounts:
 
 Every prompt starts with:
 
