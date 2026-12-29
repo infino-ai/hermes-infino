@@ -33,6 +33,15 @@ hermes config set mcp_servers.infino.args '["infino", "mcp"]'
 hermes config set mcp_servers.infino.env.INFINO_TOOLS "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/index.js"
 hermes config set mcp_servers.infino.env.INFINO_CLIENT "$HOME/.hermes/infino-client/node_modules/@infino-ai/mcp-server/dist/cli.js"
 hermes config set mcp_servers.infino.connect_timeout 120
+hermes config set mcp_servers.infino.supports_parallel_tool_calls true
+```
+
+Then have Hermes work from Infino: the tools' whole descriptions up front (Hermes's tool search off), Infino as the [context engine](context.md), and conversations and traces found by meaning as well as by their words.
+
+```bash
+hermes config set tools.tool_search.enabled off
+hermes config set context.engine infino
+hermes config set INFINO_EMBED_TRANSCRIPTS on
 ```
 
 Hermes starts the tools inside its own environment, with the Node its installer keeps. To use another Node, set `INFINO_NODE` in the same `env` block.

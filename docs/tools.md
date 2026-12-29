@@ -26,8 +26,8 @@ SELECT seq, chunk, role, content, tool_name, tool_args, tool_result FROM convers
 
 Signed in, the server asks Infino Cloud once, as it starts, whether the account has the agent tools on.
 
-- **With the agent tools: 16 tools.** The nine base tools (`infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_sql`, `infino_list_tables` and `infino_describe_table`), and `infino_find`, `infino_join_keys`, `infino_describe_columns`, `infino_hydrate_status`, `infino_table_card`, `infino_validate` and `infino_cite`. A table that has not been optimized since it was made has no card yet (Infino Cloud answers 404 for it), so `infino_join_keys` finds no keys for it and `infino_describe_columns` has only its schema to go by.
-- **Without them:** the nine base tools and `infino_find`. What takes the agent tools is not offered: `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`.
+- **With the agent tools: 17 tools.** The nine base tools (`infino_keyword_search`, `infino_semantic_search`, `infino_hybrid_search`, `infino_token_match`, `infino_exact_match`, `infino_count`, `infino_sql`, `infino_list_tables` and `infino_describe_table`), and `infino_ask`, `infino_find`, `infino_join_keys`, `infino_describe_columns`, `infino_hydrate_status`, `infino_table_card`, `infino_validate` and `infino_cite`. A table that has not been optimized since it was made has no card yet (Infino Cloud answers 404 for it), so `infino_join_keys` finds no keys for it and `infino_describe_columns` has only its schema to go by.
+- **Without them:** the nine base tools and `infino_find`. What takes the agent tools is not offered: `infino_ask`, `infino_join_keys`, `infino_describe_columns` and `infino_hydrate_status`.
 
 Every `infino_sql`, `infino_keyword_search`, `infino_semantic_search` and `infino_hybrid_search` call the agent makes asks for each row's own link (`links: true`), which the plugin adds before the call runs. Over a table whose rows each have a link (a message's permalink, a page's URL) every row then comes back with it, so the answer cites each row as a link. A call that sets `links` itself is left as it is.
 
@@ -35,7 +35,7 @@ Either way no table is fixed: the server's instructions and tool descriptions co
 
 The agent tools are a setting of your account on Infino Cloud, and Infino turns it on. New Infino Cloud accounts have it on by default as of December 2026; for an older account, ask Infino.
 
-The server is started with `INFINO_MCP_READ_ONLY=1` and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. The server's other settings, such as `INFINO_MCP_ASK`, can be added to the block.
+The server is started with `INFINO_MCP_READ_ONLY=1` and, signed in, `INFINO_MCP_SCOPE=database`. The launcher sets these itself, after everything else in the environment, so a setting in the `env` block can't widen them. It also starts the server with `INFINO_MCP_ASK=1`, so `infino_ask` is offered wherever the account has the agent tools; that one is a default, and `INFINO_MCP_ASK: "0"` in the block turns it off. The server's other settings can be added to the block.
 
 The local database is written by the plugin with one release of the Infino engine and read by the server with a later one. The server only reads it. The server embeds a question for a search by meaning with the same model the plugin uses (all-MiniLM-L6-v2), on this machine's database and on a cloud table this machine embeds for. Its files are kept in `~/.hermes/cache/infino/embedding-model`, linked to the copy the plugin downloaded, so the server downloads nothing, and it starts loading the model as it starts wherever it will embed: on this machine's database, and on an account whose cloud tables this machine embeds for. On an account the cloud embeds for, the server never loads or downloads the model.
 
@@ -43,7 +43,7 @@ The Infino tools search the team database. Your personal data is searched with `
 
 The API key reaches the server through its environment, never its command line. Hermes doesn't pass an MCP server's instructions to the model, so the plugin puts them in the system prompt, followed by its own note on the tables' columns and vectors.
 
-Hermes's tool search, on by default, shows the model only the name and first sentence of each MCP tool until the model asks for more. To give the model the Infino tools' full descriptions up front, turn it off:
+Hermes's tool search shows the model only the name and first sentence of each MCP tool until the model asks for more. The installer turns it off, so the model has the Infino tools' full descriptions up front. On an install made by hand:
 
 ```bash
 hermes config set tools.tool_search.enabled off
