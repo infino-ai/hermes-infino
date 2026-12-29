@@ -46,7 +46,7 @@ esac
 cat > "$out" <<INSTALLER
 #!/usr/bin/env bash
 echo $name >> "\\$INSTALL_LOG"
-mkdir -p "\\$HOME"
+mkdir -p "\\$HOME/.hermes"
 echo $name > "\\$HOME/$name-installed"
 echo "\\$HOME" > "\\$HOME/home-at-install"
 exit $rc
@@ -128,6 +128,69 @@ def test_the_anthropic_provider_is_installed_with_hermes(tmp_path):
 
     assert run.returncode == 42
     assert (tmp_path / "installs.log").read_text().splitlines() == ["hermes", "pm install --extra anthropic", "infino"]
+
+
+def fake_hermes_with_gateway(bin_dir: Path) -> None:
+    """A `hermes` whose chat leaves a gateway behind that keeps writing to the
+    home, as Hermes's own does, until `hermes gateway stop`."""
+    (bin_dir / "hermes").write_text("""#!/usr/bin/env bash
+case "$1" in
+  --version) echo fake ;;
+  chat)
+    echo chat >> "$INSTALL_LOG"
+    mkdir -p "$HOME/.hermes"
+    (while :; do date +%s%N > "$HOME/.hermes/gateway-$RANDOM"; sleep 0.01; done) > /dev/null 2>&1 < /dev/null &
+    echo $! > "$HOME/.hermes/gateway.pid"
+    echo answer ;;
+  gateway)
+    echo "gateway $2" >> "$INSTALL_LOG"
+    [ "$2" = stop ] && kill "$(cat "$HOME/.hermes/gateway.pid")" ;;
+esac
+exit 0
+""")
+
+
+def run_files(tmp_path: Path, runs: int) -> subprocess.CompletedProcess:
+    (tmp_path / "acme" / "data" / "files" / "mailbox").mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path / "caller-home"),
+           "ANTHROPIC_API_KEY": "test", "RUNS": str(runs), "HERMES_INSTALL_RC": "0", "INFINO_INSTALL_RC": "0",
+           "INSTALL_LOG": str(tmp_path / "installs.log")}
+    return subprocess.run(["bash", str(tmp_path / "acme" / "4_run.sh"), "files", "run"],
+                          env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_the_gateway_a_chat_leaves_is_stopped_before_the_next_run(tmp_path):
+    """`hermes chat` leaves a gateway writing to the home; resetting the home
+    under it fails, so each run stops it before the next one starts."""
+    acme = acme_copy(tmp_path)
+    fake_hermes_with_gateway(fake_installers(tmp_path))
+
+    run = run_files(tmp_path, runs=2)
+
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.count("== run ") == 2
+    assert (tmp_path / "installs.log").read_text().splitlines() == [
+        "hermes", "chat", "gateway stop", "chat", "gateway stop"]
+    pid = int((acme / "runs" / "run" / "home" / ".hermes" / "gateway.pid").read_text())
+    assert subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode != 0
+
+
+def test_a_home_that_cannot_be_reset_stops_the_run(tmp_path):
+    acme = acme_copy(tmp_path)
+    fake_hermes_with_gateway(fake_installers(tmp_path))
+    assert run_files(tmp_path, runs=1).returncode == 0
+    locked = acme / "runs" / "run" / "home" / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "file").write_text("x")
+    (locked / "inner").chmod(0o500)
+    try:
+        run = run_files(tmp_path, runs=1)
+    finally:
+        (locked / "inner").chmod(0o700)
+
+    assert run.returncode != 0
+    assert "could not reset" in run.stderr
+    assert (tmp_path / "installs.log").read_text().splitlines().count("chat") == 1
 
 
 def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:
