@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -191,6 +192,58 @@ def test_a_home_that_cannot_be_reset_stops_the_run(tmp_path):
     assert run.returncode != 0
     assert "could not reset" in run.stderr
     assert (tmp_path / "installs.log").read_text().splitlines().count("chat") == 1
+
+
+def fake_hermes_with_config(bin_dir: Path) -> None:
+    """A `hermes` whose `config set` writes the key's last part to config.yaml
+    as Hermes's own does (an empty value as ''), and whose chat answers."""
+    (bin_dir / "hermes").write_text("""#!/usr/bin/env bash
+case "$1" in
+  --version) echo fake ;;
+  config)
+    mkdir -p "$HOME/.hermes"
+    value=$4; [ -n "$value" ] || value="''"
+    echo "    ${3##*.}: $value" >> "$HOME/.hermes/config.yaml" ;;
+  chat) echo answer ;;
+esac
+exit 0
+""")
+
+
+def run_cloud(tmp_path: Path, ask: str | None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path / "caller-home"),
+           "ANTHROPIC_API_KEY": "test", "INFINO_URL": "https://infino.invalid", "INFINO_API_KEY": "test",
+           "INFINO_DATABASE": "acme", "HERMES_INSTALL_RC": "0", "INFINO_INSTALL_RC": "0",
+           "INSTALL_LOG": str(tmp_path / "installs.log")}
+    if ask is not None:
+        env["ASK"] = ask
+    return subprocess.run(["bash", str(tmp_path / "acme" / "4_run.sh"), "cloud", "run"],
+                          env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_ask_off_leaves_infino_ask_out_and_on_is_the_default(tmp_path):
+    acme = acme_copy(tmp_path)
+    fake_hermes_with_config(fake_installers(tmp_path))
+    config = acme / "runs" / "run" / "home" / ".hermes" / "config.yaml"
+
+    on = run_cloud(tmp_path, ask=None)
+    assert on.returncode == 0, on.stderr
+    assert '    INFINO_MCP_ASK: "1"' in config.read_text().splitlines()
+    on_out = sorted((acme / "runs" / "run").glob("cloud-*"))[-1]
+    assert (on_out / "ask.txt").read_text().strip() == "infino_ask: on"
+
+    time.sleep(1.1)  # each run's folder is named to the second
+    off = run_cloud(tmp_path, ask="off")
+    assert off.returncode == 0, off.stderr
+    assert "INFINO_MCP_ASK" not in config.read_text()
+    assert "INFINO_FLEET_URL" in config.read_text()
+    off_out = sorted((acme / "runs" / "run").glob("cloud-*"))[-1]
+    assert off_out != on_out
+    assert (off_out / "ask.txt").read_text().strip() == "infino_ask: off"
+
+    bad = run_cloud(tmp_path, ask="no")
+    assert bad.returncode != 0
+    assert "ASK is on or off" in bad.stderr
 
 
 def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:

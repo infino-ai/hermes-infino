@@ -5,9 +5,10 @@
 #
 #   files  Hermes on its own, over the mailbox as plain files (data/files/mailbox), with its own shell and file tools
 #   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on, its memory on as shipped.
+#          ASK=off leaves infino_ask out (INFINO_MCP_ASK unset, the MCP server's default); every other tool stays.
 #
 #   ANTHROPIC_API_KEY=... [RUNS=1] ./4_run.sh files <run>
-#   ANTHROPIC_API_KEY=... INFINO_URL=... INFINO_API_KEY=... INFINO_DATABASE=acme [RUNS=1] ./4_run.sh cloud <run>
+#   ANTHROPIC_API_KEY=... INFINO_URL=... INFINO_API_KEY=... INFINO_DATABASE=acme [RUNS=1] [ASK=off] ./4_run.sh cloud <run>
 #
 # Claude Opus 5.5 runs on the Anthropic key. For any other model, PROVIDER=openrouter OPENROUTER_API_KEY=... MODEL=...
 #
@@ -28,6 +29,8 @@ case $SETUP in
   cloud) : "${INFINO_URL:?set INFINO_URL}" "${INFINO_API_KEY:?set INFINO_API_KEY}" "${INFINO_DATABASE:?set INFINO_DATABASE}" ;;
   *) echo "the setup is files or cloud" >&2; exit 1 ;;
 esac
+ASK=${ASK:-on}
+case $ASK in on|off) ;; *) echo "ASK is on or off" >&2; exit 1 ;; esac
 mkdir -p "$DIR"
 export GIT_TERMINAL_PROMPT=0
 
@@ -70,9 +73,14 @@ for i in $(seq 1 "${RUNS:-1}"); do
     hermes config set mcp_servers.infino.env.INFINO_FLEET_API_KEY '${INFINO_API_KEY}' > /dev/null
     # infino_ask is offered only with INFINO_MCP_ASK set. The env block takes only text, and `hermes config set`
     # writes 1 as a number, so the key is set empty, then quoted.
-    hermes config set mcp_servers.infino.env.INFINO_MCP_ASK "" > /dev/null
-    sed -i -E "s/^( *INFINO_MCP_ASK: )(''|\"\")\$/\1\"1\"/" "$HH/config.yaml"
-    grep -q '^ *INFINO_MCP_ASK: "1"$' "$HH/config.yaml" || { echo "INFINO_MCP_ASK was not set" >&2; exit 1; }
+    if [ "$ASK" = on ]; then
+      hermes config set mcp_servers.infino.env.INFINO_MCP_ASK "" > /dev/null
+      sed -i -E "s/^( *INFINO_MCP_ASK: )(''|\"\")\$/\1\"1\"/" "$HH/config.yaml"
+      grep -q '^ *INFINO_MCP_ASK: "1"$' "$HH/config.yaml" || { echo "INFINO_MCP_ASK was not set" >&2; exit 1; }
+    elif grep -q 'INFINO_MCP_ASK' "$HH/config.yaml"; then
+      echo "ASK=off, but the config sets INFINO_MCP_ASK" >&2; exit 1
+    fi
+    echo "infino_ask: $ASK" > "$OUT/ask.txt"
     printf 'INFINO_API_KEY=%s\n' "$INFINO_API_KEY" >> "$HH/.env"
     hermes infino status > "$OUT/status.txt" 2>&1 || { cat "$OUT/status.txt"; echo "the plugin isn't signed in" >&2; exit 1; }
     ASKED=$QUESTION
