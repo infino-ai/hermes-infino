@@ -179,14 +179,15 @@ def test_a_home_that_cannot_be_reset_stops_the_run(tmp_path):
     acme = acme_copy(tmp_path)
     fake_hermes_with_gateway(fake_installers(tmp_path))
     assert run_files(tmp_path, runs=1).returncode == 0
-    locked = acme / "runs" / "run" / "home" / "locked"
-    (locked / "inner").mkdir(parents=True)
-    (locked / "inner" / "file").write_text("x")
-    (locked / "inner").chmod(0o500)
+    # A template file the reset cannot read: rsync can delete a read-only
+    # folder in the run's home, but it cannot copy what it cannot read.
+    unreadable = acme / "runs" / "run" / "home.tpl" / "unreadable"
+    unreadable.write_text("x")
+    unreadable.chmod(0o000)
     try:
         run = run_files(tmp_path, runs=1)
     finally:
-        (locked / "inner").chmod(0o700)
+        unreadable.chmod(0o600)
 
     assert run.returncode != 0
     assert "could not reset" in run.stderr
