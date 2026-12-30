@@ -70,6 +70,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 ### `botsv1_*`, `botsv2_*`, `botsv3_*`
 
 - `time` is when the event happened, in UTC. Cut days in UTC, unless the question asks for another time zone.
+- Give a time of day in the local time of the machine that logged the event, not UTC, unless the question names a time zone. `time` is UTC: find the machine's offset from a log that records its local time, and convert.
 - The versions are separate environments. Never join or combine tables of different versions.
 
 ### `*_wineventlog`
