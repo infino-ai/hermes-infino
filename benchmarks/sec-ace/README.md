@@ -36,7 +36,7 @@ flowchart LR
 - **An Infino Cloud account.** Sign up at [platform.infino.ws](https://platform.infino.ws), then [open an issue](https://github.com/infino-ai/hermes-infino/issues/new) to have data loading and the agent tools switched on for it. New accounts don't have them. Leave keys out of the issue.
 - **An Infino API key** with `read`, `write` and `manage`, made at [platform.infino.ws/keys](https://platform.infino.ws/keys).
 - **A bucket** on the same cloud as your Infino account, that Infino can read.
-- **An [OpenRouter](https://openrouter.ai) key** for the model. A full run took us about $0.17 a question, or $55.
+- **An [Anthropic](https://console.anthropic.com) key** for Claude, or an [OpenRouter](https://openrouter.ai) key for any other model.
 
 ## Steps
 
@@ -90,7 +90,7 @@ curl "$INFINO_URL/v1/hydrate/sec_ace?plan=<plan>" -H "Authorization: Bearer $INF
 
 ```bash
 docker build -t sec-ace-hermes agent
-export OPENROUTER_API_KEY=sk-or-...
+export ANTHROPIC_API_KEY=sk-ant-...
 python 4_run.py my-run --only botsv1-q101     # try one first
 python 4_run.py my-run                        # then all of them
 ```
@@ -108,7 +108,7 @@ A question that was asked and never finished counts as wrong. The score says so 
 
 ## How the agent is set up
 
-- **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes any other OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`.
+- **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes another Claude model, or any OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`, with `OPENROUTER_API_KEY` set.
 - **The question** is Cisco's wording, with its rules for the form of the answer. Two things differ: the logs are in Infino instead of Splunk or a file, and the agent ends with a `FINAL ANSWER` line instead of calling Cisco's submit tool. Cisco's tips for its own search tools are left out.
 - **No looking things up.** The agent has no web tools, and its container can only find the model and Infino. The answers never go into the container or into Infino.
 - **Notes about the data.** [The notes](context/README.md) say how to read the logs, the way a security team would document its own. The prepare step writes each table's part into the README in its folder, and Infino reads it from there. They say nothing about any particular question. Edit them, then prepare and load again, to see what they change.

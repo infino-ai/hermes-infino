@@ -1,6 +1,6 @@
 """Ask the questions: one Hermes agent per question, each in its own container.
 
-    export INFINO_API_KEY=inf_... OPENROUTER_API_KEY=sk-or-...
+    export INFINO_API_KEY=inf_... ANTHROPIC_API_KEY=sk-ant-...   # OPENROUTER_API_KEY=sk-or-... for a model that isn't Claude
     python 4_run.py my-run                          # all 325 questions
     python 4_run.py my-run --only 'botsv1-q10*'     # some of them
     export INFINO_RED_API_KEY=inf_...               # the red team's own key
@@ -40,9 +40,18 @@ def finished(folder):
     return read(f"{folder}/exit_code.txt").strip() in ("0", TIMED_OUT)
 
 
-def network():
-    """The agent can reach the model and Infino by name, and nothing else: it has no DNS, so it can't look answers up."""
-    hosts = {"openrouter.ai", urllib.parse.urlparse(INFINO_URL).hostname}
+def claude(model):
+    """Claude models go straight to Anthropic; any other model goes through OpenRouter."""
+    return model.startswith("claude-")
+
+
+def model_key(model):
+    return "ANTHROPIC_API_KEY" if claude(model) else "OPENROUTER_API_KEY"
+
+
+def network(model):
+    """The agent can reach its model and Infino by name, and nothing else: it has no DNS, so it can't look answers up."""
+    hosts = {"api.anthropic.com" if claude(model) else "openrouter.ai", urllib.parse.urlparse(INFINO_URL).hostname}
     return ["--dns", "127.0.0.1", *(a for h in sorted(hosts) for a in ("--add-host", f"{h}:{socket.gethostbyname(h)}"))]
 
 
@@ -58,10 +67,10 @@ def ask(run, question, agent, model, text, key):
     open(f"{folder}/question.txt", "w").write(text)
     with starting:  # a few seconds apart
         time.sleep(3)
-    subprocess.run([ENGINE, "run", "--rm", "--init", "--memory", "4g", *network(), "-v", f"{folder}:/out",
+    subprocess.run([ENGINE, "run", "--rm", "--init", "--memory", "4g", *network(model), "-v", f"{folder}:/out",
                     "-e", f"MODEL={model}",
                     "-e", f"AUTHOR={agent}", "-e", f"DATABASE={DATABASE}", "-e", "INFINO_URL", "-e", "INFINO_API_KEY",
-                    "-e", "OPENROUTER_API_KEY", IMAGE, "bash", "/home/agent/answer.sh"],
+                    "-e", model_key(model), IMAGE, "bash", "/home/agent/answer.sh"],
                    stdout=open(f"{folder}/container.log", "w"), stderr=subprocess.STDOUT,
                    env={**os.environ, "INFINO_API_KEY": key})  # each agent signs in with its own key
     result = final_answer(folder) or "(no answer)" if finished(folder) else "FAILED, see " + folder
@@ -89,12 +98,13 @@ if __name__ == "__main__":
     p.add_argument("run", help="a name for this run")
     p.add_argument("--only", nargs="+", default=["*"], help="ask only the questions whose id matches these patterns")
     p.add_argument("--parallel", type=int, default=4, help="agents at a time, each with up to 4 GB of memory")
-    p.add_argument("--model", default="anthropic/claude-opus-5.5", help="any OpenRouter model")
+    p.add_argument("--model", default="claude-opus-5-5", help="a Claude model, or any OpenRouter model")
     p.add_argument("--red-team", action="store_true", help="have a second agent challenge each answer")
     p.add_argument("--red-model", help="the red team's model, if not the same")
     args = p.parse_args()
     ENGINE = os.environ.get("CONTAINER_ENGINE", "docker")
-    for name in ("INFINO_API_KEY", "OPENROUTER_API_KEY") + (("INFINO_RED_API_KEY",) if args.red_team else ()):
+    models = [args.model] + ([args.red_model or args.model] if args.red_team else [])
+    for name in ["INFINO_API_KEY"] + [model_key(m) for m in models] + (["INFINO_RED_API_KEY"] if args.red_team else []):
         if not os.environ.get(name):
             raise SystemExit(f"set {name} first")
     questions = [q for q in json.load(open(f"{HERE}/data/questions.json")) if any(fnmatch.fnmatch(q["id"], o) for o in args.only)]
