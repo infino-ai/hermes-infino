@@ -54,7 +54,7 @@ install() {  # Hermes by its installer, then for cloud the plugin by its own, in
 
 for i in $(seq 1 "${RUNS:-1}"); do
   OUT=$DIR/$SETUP-$(date -u +%Y%m%d%H%M%S); mkdir -p "$OUT"
-  rm -rf "$DIR/home" && cp -a "$DIR/home.tpl" "$DIR/home"
+  rm -rf "$DIR/home" && cp -a "$DIR/home.tpl" "$DIR/home" || { echo "could not reset $DIR/home" >&2; exit 1; }
   export HOME=$DIR/home PATH=$DIR/home/.local/bin:$PATH
   HH=$HOME/.hermes
   hermes --version | head -n 1 | tee "$OUT/version.txt"
@@ -87,6 +87,9 @@ for i in $(seq 1 "${RUNS:-1}"); do
   RC=0
   hermes chat -Q --max-turns "${MAX_TURNS:-60}" -q "$ASKED" > "$OUT/answer.txt" 2>&1 || RC=$?
   echo "$((SECONDS - T0))" > "$OUT/seconds.txt"
+  # `hermes chat` starts a gateway that outlives it (it exits after 10 idle minutes) and keeps writing to the home.
+  # Stop it, so its last writes are in state.db and the logs, and the next run's reset finds nothing still writing.
+  hermes gateway stop > "$OUT/gateway-stop.txt" 2>&1 || { cat "$OUT/gateway-stop.txt"; echo "the gateway didn't stop" >&2; exit 1; }
   cd "$HERE"
   # Hermes keeps the tool calls and token usage in state.db.
   python3 -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).backup(sqlite3.connect(sys.argv[2]))" "$HH/state.db" "$OUT/state.db"
