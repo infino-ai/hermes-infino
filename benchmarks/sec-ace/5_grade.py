@@ -1,13 +1,26 @@
 """Score a run with Cisco's own grader.
 
     python 5_grade.py my-run [--agent red] [--missed]
+
+A detection-query answer is graded by running it on Cisco's own copy of the
+events. Infino stores an event whose text is long as several rows, numbered in
+a `chunk` column that Cisco's copy does not have, so a query that keeps one row
+per event with `chunk = 0` fails there on the missing column. That filter is
+taken out of a detection query before Cisco's grader runs it (chunk_filter.py);
+--missed still shows the query as the agent wrote it.
 """
 import argparse, collections, importlib, json, os, statistics, sys
+
+try:
+    import duckdb  # noqa: F401
+except ImportError:  # Cisco's grader would leave every detection query out of the score
+    raise SystemExit("Cisco's grader runs detection queries in duckdb: pip install -r requirements.txt first")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, f"{HERE}/data/sec-ace"]
 grade_one = importlib.import_module("infra.scoring.multi_question")._grade_one_question
 runner = importlib.import_module("4_run")
+from chunk_filter import without_chunk  # noqa: E402
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("run")
@@ -25,7 +38,8 @@ for key in json.load(open(f"{HERE}/data/key.json")):
     if not runner.finished(folder):  # counts as wrong, as it does for Cisco
         unfinished.append(key["id"])
     answer = runner.final_answer(folder)
-    correct = grade_one(key, answer, {"_challenge_dir": f"{HERE}/data/{key['env']}"})[0]
+    graded = without_chunk(answer) if key.get("grading") == "query_returns_match" else answer
+    correct = grade_one(key, graded, {"_challenge_dir": f"{HERE}/data/{key['env']}"})[0]
     if correct is None:  # Cisco leaves out a question whose own key is broken
         continue
     asked[parts[key["id"]]] += 1
