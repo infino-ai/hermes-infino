@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Step 4: ask Hermes the question. Hermes, and for `cloud` the Infino plugin, are installed once by their own
-# installers into runs/<run>/home, which is then kept as runs/<run>/home.tpl. Each run starts from a fresh copy of
-# it, put back at runs/<run>/home: Hermes records its install's absolute paths and starts only from there.
+# installers into runs/<run>/home, which is then kept as runs/<run>/home.tpl. Before each run, runs/<run>/home is
+# made identical to it again (rsync --delete: only the files the last run changed or added are touched), in place:
+# Hermes records its install's absolute paths and starts only from there. The settings (model, provider, keys, the
+# Infino URL, database and ask switch) are written into that home once, when they change, not before every run.
 #
 #   files  Hermes on its own, over the mailbox as plain files (data/files/mailbox), with its own shell and file tools
 #   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on, its memory on as shipped.
@@ -52,16 +54,14 @@ install() {  # Hermes by its installer, then for cloud the plugin by its own, in
 }
 [ -f "$DIR/home.tpl/.installed" ] || install
 
-for i in $(seq 1 "${RUNS:-1}"); do
-  OUT=$DIR/$SETUP-$(date -u +%Y%m%d%H%M%S); mkdir -p "$OUT"
-  rm -rf "$DIR/home" && cp -a "$DIR/home.tpl" "$DIR/home" || { echo "could not reset $DIR/home" >&2; exit 1; }
-  export HOME=$DIR/home PATH=$DIR/home/.local/bin:$PATH
-  HH=$HOME/.hermes
-  hermes --version | head -n 1 | tee "$OUT/version.txt"
+configure() {  # the settings every run of this setup uses, written into runs/<run>/home, then kept in home.tpl
+  local HOME=$DIR/home PATH=$DIR/home/.local/bin:$PATH
+  local HH=$HOME/.hermes
+  hermes --version | head -n 1 > "$HH/.bench-version"
   hermes config set model.default "$MODEL" > /dev/null
   hermes config set agent.reasoning_effort high > /dev/null
   hermes config set model.provider "$PROVIDER" > /dev/null
-  touch "$HH/.env"; chmod 600 "$HH/.env"
+  : > "$HH/.env"; chmod 600 "$HH/.env"
   [ "$PROVIDER" = anthropic ] && printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >> "$HH/.env"
   hermes config set tools.tool_search.enabled off > /dev/null
   if [ "$SETUP" = cloud ]; then
@@ -74,7 +74,27 @@ for i in $(seq 1 "${RUNS:-1}"); do
     sed -i -E "s/^( *INFINO_MCP_ASK: )(''|\"\")\$/\1\"1\"/" "$HH/config.yaml"
     grep -q '^ *INFINO_MCP_ASK: "1"$' "$HH/config.yaml" || { echo "INFINO_MCP_ASK was not set" >&2; exit 1; }
     printf 'INFINO_API_KEY=%s\n' "$INFINO_API_KEY" >> "$HH/.env"
-    hermes infino status > "$OUT/status.txt" 2>&1 || { cat "$OUT/status.txt"; echo "the plugin isn't signed in" >&2; exit 1; }
+    hermes infino status > "$DIR/status.txt" 2>&1 || { cat "$DIR/status.txt"; echo "the plugin isn't signed in" >&2; exit 1; }
+  fi
+}
+# What the settings were written from; a change rewrites them once.
+SETTINGS=$(printf '%s\n' "$SETUP" "$PROVIDER" "$MODEL" "${ANTHROPIC_API_KEY:-}" "${INFINO_URL:-}" "${INFINO_DATABASE:-}" \
+  "${INFINO_API_KEY:-}" | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$DIR/home.tpl/.settings" 2>/dev/null)" != "$SETTINGS" ]; then
+  rsync -a --delete "$DIR/home.tpl/" "$DIR/home/" || { echo "could not reset $DIR/home" >&2; exit 1; }
+  configure
+  echo "$SETTINGS" > "$DIR/home/.settings"
+  rsync -a --delete "$DIR/home/" "$DIR/home.tpl/" || { echo "could not keep the settings in $DIR/home.tpl" >&2; exit 1; }
+fi
+
+for i in $(seq 1 "${RUNS:-1}"); do
+  OUT=$DIR/$SETUP-$(date -u +%Y%m%d%H%M%S); mkdir -p "$OUT"
+  rsync -a --delete "$DIR/home.tpl/" "$DIR/home/" || { echo "could not reset $DIR/home" >&2; exit 1; }
+  export HOME=$DIR/home PATH=$DIR/home/.local/bin:$PATH
+  HH=$HOME/.hermes
+  cp "$HH/.bench-version" "$OUT/version.txt"; cat "$OUT/version.txt"
+  if [ "$SETUP" = cloud ]; then
+    cp "$DIR/status.txt" "$OUT/status.txt"
     ASKED=$QUESTION
     cd "$HERE"
   else
