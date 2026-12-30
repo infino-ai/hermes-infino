@@ -672,6 +672,7 @@ def test_a_resumed_session_stores_each_message_once(home, tmp_path):
     _, first = make_manager(tmp_path, session_id="s1")
     first.sync_turn("run the tests", "2 fail", session_id="s1", messages=history)
     first.on_session_end(history)
+    first.shutdown()  # the first process exits: its rows are in the local database
     # `hermes chat --resume s1`: a new process, the same session, its history first.
     _, resumed = make_manager(tmp_path, session_id="s1")
     messages = history + [{"role": "user", "content": "fix it"}, {"role": "assistant", "content": "fixed"}]
