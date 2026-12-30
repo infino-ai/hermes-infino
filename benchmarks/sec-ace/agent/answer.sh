@@ -8,6 +8,8 @@ touch $H/.env && chmod 600 $H/.env
 case "$MODEL" in
   claude-*) set_ model.provider anthropic
             grep -q '^ANTHROPIC_API_KEY=' $H/.env || printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >> $H/.env ;;
+  anthropic/*) set_ model.provider openrouter     # Claude through OpenRouter: served by Anthropic only
+            set_ provider_routing.order '["anthropic"]' ;;
   *)        set_ model.provider openrouter
             set_ provider_routing.order '[]' ;;
 esac
