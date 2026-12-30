@@ -6,7 +6,7 @@ splunk_fields.rows() then splits each event into its fields, by log type, and ev
 
 The journal format follows github.com/fionera/splunker (Apache-2.0).
 """
-import collections, glob, gzip, json, os, re, struct
+import collections, decimal, glob, gzip, json, os, re, struct
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -236,12 +236,17 @@ def column_names(fields):
 
 
 WHOLE = r"^-?(0|[1-9]\d{0,17})$"
-DECIMAL = r"^-?(0|[1-9]\d{0,14})(\.\d{1,15})?$"
+DECIMAL = r"^-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?$"  # no leading zero: `0409` or `0000000013` stays text
+
+
+def exact_float(value):
+    """Whether a float64 holds this number exactly: the float written back is the same number."""
+    return decimal.Decimal(repr(float(value))) == decimal.Decimal(value)
 
 
 def finish_table(job):
     """A table's parts -> its final files, with every field its own column. A column becomes a number only when
-    every value in it is one. Returns the table, its rows, and the original name of each field's column."""
+    every value in it is one, and a decimal only when every value fits a float64 exactly. Returns the table, its rows, and the original name of each field's column."""
     folder, out = job
     table, files = os.path.basename(folder), sorted(glob.glob(folder + "/*.parquet"))
     if table.endswith("_index_times"):
@@ -259,6 +264,9 @@ def finish_table(job):
                 if len(values):
                     whole[c] = whole[c] and pc.all(pc.match_substring_regex(values, WHOLE)).as_py()
                     decimal[c] = decimal[c] and pc.all(pc.match_substring_regex(values, DECIMAL)).as_py()
+        for c in [c for c in decimal if decimal[c] and not whole[c]]:  # every value must fit a float64 exactly
+            decimal[c] = all(exact_float(v) for f in files if c in pq.read_schema(f).names
+                             for v in pq.read_table(f, columns=[c])[c].drop_null().to_pylist())
         names = column_names([c[len(FIELD):] for c in whole])
         rename = {FIELD + f: n for f, n in names.items()}
         kind = lambda c: pa.int64() if whole[c] else pa.float64() if decimal[c] else pa.string()
