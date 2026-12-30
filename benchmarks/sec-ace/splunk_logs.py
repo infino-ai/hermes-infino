@@ -2,14 +2,15 @@
 
 Splunk stores an index as buckets, and each bucket keeps its original events in rawdata/journal.gz.
 read_bucket() reads the events back out and checks the counts against the bucket's own totals.
-fields() then splits one event into columns, by log type. The full original event stays in `raw`.
+splunk_fields.rows() then splits each event into its fields, by log type, and every field becomes a column.
 
 The journal format follows github.com/fionera/splunker (Apache-2.0).
 """
-import collections, glob, gzip, html, json, os, re, struct
+import collections, decimal, glob, gzip, json, os, re, struct
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from splunk_fields import rows
 
 BATCH = 50_000
 BASE = ["time", "host", "source", "sourcetype"]
@@ -112,23 +113,8 @@ def read_bucket(path):
 
 # ---------------------------------------------------------------- which table an event goes to
 
-# Sourcetypes with a table of their own. The small ones left over share the `other` table.
-OWN_TABLE = set("""
-suricata WinRegistry stream:dns stream:tcp stream:ip stream:smb stream:ldap stream:icmp stream:snmp stream:mapi
-stream:http stream:sip stream:dhcp stream:arp stream:udp stream:mysql stream:smtp stream:ftp stream:irc stream:igmp
-iis nessus:scan collectd who web_ping ms:o365:management mysql:transaction:stats mysql:connection:stats
-mysql:transaction:details mysql:server:stats mysql:variables mysql:instance:stats mysql:tableStatus mysql:status
-WinHostMon pan:traffic pan:system ps top iostat cpu bandwidth vmstat linux_secure openPorts interfaces protocol netstat
-osquery_info osquery_results osquery_warning osquery:results osquery:info osquery:warning Unix:UserAccounts
-Unix:ListeningPorts Unix:Service weblogic_stdout Script:ListeningPorts apache_error syslog code42:security code42:api
-code42:computer code42:org code42:user aws:rds:audit aws:rds:error aws:cloudtrail aws:description aws:config:rule
-aws:cloudwatchlogs aws:cloudwatchlogs:vpcflow aws:cloudwatch aws:cloudwatch:guardduty aws:elb:accesslogs
-aws:s3:accesslogs ms:aad:signin ms:aad:audit cisco:asa amazon-ssm-agent-too_small ms:o365:reporting:messagetrace
-o365:management:activity dmesg cloud-init
-""".split())
-
-
 def table_of(sourcetype):
+    """One table per sourcetype, except for families that share one format and are read together."""
     s = sourcetype.lower()
     if s.startswith(("wineventlog", "xmlwineventlog")):
         return "sysmon" if "sysmon" in s else "wineventlog"
@@ -142,143 +128,28 @@ def table_of(sourcetype):
         return "web_access"
     if s in ("linux_audit", "auditd"):
         return "linux_audit"
-    return re.sub(r"\W+", "_", s).strip("_") if sourcetype in OWN_TABLE else "other"
-
-
-# ---------------------------------------------------------------- splitting an event into fields
-
-PAIR = re.compile(r"""([A-Za-z_][\w.\-]*)=(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s,"]*))""")
-PAIR_LINE = re.compile(r"(?m)^([A-Za-z_][\w \-]*)=(.*?)\r?$")
-SECTION = re.compile(r"^([A-Z][\w ()/\-]+):\s*$")
-ITEM = re.compile(r"^\s*([A-Z][\w ()/\-]+):[\t ]+(\S.*?)\s*$")
-XML_DATA = re.compile(r"<Data Name='([^']+)'>(.*?)</Data>", re.S)
-XML_SYSTEM = re.compile(r"<(EventID|Computer|Task|Level|EventRecordID)[^>]*>([^<]*)<")
-XML_TIME = re.compile(r"SystemTime='([^']+)'")
-WEB = re.compile(r'^(\S+) \S+ (\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d+) (\S+)(?: "([^"]*)" "([^"]*)")?')
-WEB_FIELDS = "client_ip user request_time method uri status bytes referer user_agent".split()
-ASA = re.compile(r"%ASA-(\d)-(\d+): (.*)")
-ASA_FLOW = re.compile(r"(\w+) (?:src |for )?([\w-]+):([\d.]+)/(\d+).*? (?:dst |to )([\w-]+):([\d.]+)/(\d+)")
-ASA_FIELDS = "src_interface src_ip src_port dest_interface dest_ip dest_port".split()
-ELB = re.compile(r'^(\S+) (\S+) (\S+) ([\d.]+):(\d+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\d+) (\d+) "(\S+) (\S+)[^"]*" "([^"]*)"')
-ELB_FIELDS = """scheme request_time elb client_ip client_port target request_processing_time target_processing_time
-response_processing_time elb_status target_status bytes_received bytes_sent method uri user_agent""".split()
-PAN_FIELDS = """future_use receive_time serial log_type subtype future_use2 generated_time src_ip dest_ip nat_src_ip
-nat_dest_ip rule src_user dest_user app vsys src_zone dest_zone inbound_if outbound_if log_action future_use3 session_id
-repeat_count src_port dest_port nat_src_port nat_dest_port flags protocol action bytes bytes_sent bytes_received packets
-start_time elapsed_secs category""".split()
-VPC_FIELDS = """version account_id interface_id src_ip dest_ip src_port dest_port protocol packets bytes start_time
-end_time action log_status""".split()
-IIS_FIELDS = """log_date log_time server_ip method uri_path uri_query server_port user client_ip user_agent referer
-status substatus win32_status time_taken_ms""".split()
-
-
-def flatten(value, prefix, out, depth=0):
-    for k, v in value.items():
-        name = prefix + k
-        if isinstance(v, dict):
-            if depth < 4:
-                flatten(v, name + ".", out, depth + 1)
-            else:
-                out[name] = json.dumps(v, ensure_ascii=False)
-        elif isinstance(v, list):
-            single = len(v) == 1 and not isinstance(v[0], (dict, list))
-            out[name] = str(v[0]) if single else json.dumps(v, ensure_ascii=False)
-        elif isinstance(v, bool):
-            out[name] = "true" if v else "false"
-        elif v is not None:
-            out[name] = str(v)
-
-
-def fields(sourcetype, raw):
-    s, out, text = sourcetype.lower(), {}, raw.lstrip()
-    if text[:1] == "{":
-        try:
-            flatten(json.loads(text), "", out)
-            return out
-        except ValueError:
-            return {}
-    if s.startswith("xmlwin"):
-        out.update(XML_SYSTEM.findall(raw))
-        if m := XML_TIME.search(raw):
-            out["event_time"] = m[1]
-        out.update((k, html.unescape(v)) for k, v in XML_DATA.findall(raw))
-        return out
-    if s.startswith("wineventlog"):
-        head, _, message = raw.partition("Message=")
-        out.update(PAIR_LINE.findall(head))
-        lines = message.split("\n")
-        out["message"], section = lines[0].strip(), ""
-        for line in lines[1:]:
-            line = line.rstrip("\r")
-            if m := SECTION.match(line):
-                section = m[1] + " "
-            elif m := ITEM.match(line):
-                out.setdefault((section if line[:1] in " \t" else "") + m[1], m[2])
-        return out
-    if s.startswith(("perfmon:", "winregistry", "winhostmon")):
-        return {k: v.strip('"') for k, v in PAIR_LINE.findall(raw)}
-    if "access_combined" in s:
-        if m := WEB.match(raw):
-            out = dict(zip(WEB_FIELDS, m.groups()))
-            out["uri_path"] = out["uri"].split("?")[0]
-        return {k: v for k, v in out.items() if v is not None}
-    if s == "pan:traffic":
-        i = raw.find(" 1,")
-        return dict(zip(PAN_FIELDS, raw[i + 1:].split(","))) if i >= 0 else {}
-    if s == "aws:cloudwatchlogs:vpcflow":
-        parts = raw.split()
-        return dict(zip(VPC_FIELDS, parts)) if len(parts) == len(VPC_FIELDS) else {}
-    if s == "iis":
-        parts = raw.split()
-        return dict(zip(IIS_FIELDS, parts)) if len(parts) == len(IIS_FIELDS) else {}
-    if s == "aws:elb:accesslogs":
-        m = ELB.match(raw)
-        return dict(zip(ELB_FIELDS, m.groups())) if m else {}
-    if s == "perfmonmk:process":
-        return {}
-    if s == "collectd":
-        parts = raw.split()
-        return {"metric": parts[0], "value": parts[1]} if len(parts) == 3 else {}
-    if s == "cisco:asa":
-        if m := ASA.search(raw):
-            out = {"severity": m[1], "message_id": m[2], "message": m[3]}
-            if flow := ASA_FLOW.search(m[3]):
-                out.update(zip(ASA_FIELDS, flow.groups()[1:]))
-            out["action"] = m[3].split()[0]
-        return out
-    if s.startswith("symantec"):
-        for part in raw.split(","):
-            k, colon, v = part.partition(": ")
-            if colon and k.strip() and len(k) < 40:
-                out.setdefault(k.strip(), v.strip())
-        return out
-    if s not in ("syslog", "linux_secure"):  # everything else: key=value pairs
-        for k, a, b, c in PAIR.findall(raw):
-            v = a or b or c
-            if k not in out:
-                out[k] = v
-            elif v not in out[k].split(" | ") and len(out[k]) <= 400:
-                out[k] += " | " + v
-        if len(out) < 3 and "audit" not in s:
-            return {}
-    return out
-
-
-def column_name(field):
-    """userIdentity.userName -> user_identity_user_name"""
-    n = re.sub(r"\W+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", field))
-    n = re.sub(r"_+", "_", n).strip("_").lower()[:60] or "field"
-    if n in BASE or n == "raw":
-        return n + "_field"
-    return "f_" + n if n[0].isdigit() else n
+    return re.sub(r"\W+", "_", s).strip("_")
 
 
 # ---------------------------------------------------------------- writing the tables
 
+def text(value):
+    """A field's value as text: a list (a field that repeats, or the values of a list of objects) as JSON."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
 def split_bucket(job):
-    """One bucket -> one Parquet part per table and batch, every field as text."""
-    version, path, parts = job
-    tag, counts, names, batch, number = os.path.basename(path), collections.Counter(), {}, [], 0
+    """One bucket -> one Parquet part per table and batch. A part's columns are named by the fields as the events
+    name them, every value as text; finish_table() names and types the final columns. A big bucket is split by
+    several jobs at once: each reads the whole bucket and splits every `shards`-th event from `shard`."""
+    version, path, parts, shard, shards = job
+    tag, counts, batch, number = f"{os.path.basename(path)}.{shard}", collections.Counter(), [], 0
 
     def write(table, columns):
         os.makedirs(f"{parts}/{version}_{table}", exist_ok=True)
@@ -290,25 +161,42 @@ def split_bucket(job):
         for event in batch:
             groups[table_of(event[4])].append(event)
         for table, events in groups.items():
-            columns = {}
-            if table != "other":
-                for row, event in enumerate(events):
-                    for field, value in fields(event[4], event[5]).items():
-                        if field not in names:
-                            names[field] = column_name(field)
-                        columns.setdefault(names[field], [None] * len(events))[row] = value
-            time, _, host, source, sourcetype, raw = zip(*events)
-            text = lambda v: pa.array(v, pa.string())
-            write(table, {"time": pa.array(time, UTC_MS), "host": text(host), "source": text(source),
-                          "sourcetype": text(sourcetype), **{n: text(v) for n, v in sorted(columns.items())}, "raw": text(raw)})
-            counts[f"{version}_{table}"] += len(events)
+            meta, columns, n = {c: [] for c in BASE}, {}, 0
+            for time, _, host, source, sourcetype, raw in events:
+                try:
+                    found = rows(sourcetype, raw)
+                except ValueError as e:
+                    why = f"can't be split ({re.sub(r'[0-9]+', '#', str(e))[:100]})"
+                    if not counts[sourcetype, why]:
+                        counts[sourcetype, why + f", such as {raw[:300]!r}"] += 1
+                    counts[sourcetype, why] += 1
+                    continue
+                counts[f"{version}_{table}", "events"] += 1
+                for row in found:
+                    for c, v in zip(BASE, (time, host, source, sourcetype)):
+                        meta[c].append(v)
+                    for field, value in row.items():
+                        columns.setdefault(field, [None] * n)
+                        columns[field].append(text(value))
+                    n += 1
+                    for v in columns.values():
+                        if len(v) < n:
+                            v.append(None)
+            counts[f"{version}_{table}", "rows"] += n
+            write(table, {"time": pa.array(meta["time"], UTC_MS),
+                          **{c: pa.array(meta[c], pa.string()) for c in BASE[1:]},
+                          **{FIELD + f: pa.array(v, pa.string()) for f, v in columns.items()}})
         if version == "botsv3":  # some of its questions ask when Splunk indexed an event
             time, index_time, host, source, sourcetype, _ = zip(*batch)
             write("index_times", {"time": pa.array(time, UTC_MS), "index_time": pa.array(index_time, UTC_MS),
                                   "host": host, "source": source, "sourcetype": sourcetype})
+            counts[f"{version}_index_times", "events"] += len(batch)
+            counts[f"{version}_index_times", "rows"] += len(batch)
         batch, number = [], number + 1
 
-    for event in read_bucket(path):
+    for i, event in enumerate(read_bucket(path)):
+        if i % shards != shard:
+            continue
         batch.append(event)
         if len(batch) == BATCH:
             flush()
@@ -317,48 +205,87 @@ def split_bucket(job):
     return counts
 
 
+FIELD = "field:"  # marks an event's field among a part's columns, apart from Splunk's own time, host, source, sourcetype
+
+
+def snake(field):
+    """userIdentity.userName -> user_identity_user_name, % Processor Time -> pct_processor_time"""
+    n = field.replace("%", " pct ")
+    n = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", n)
+    n = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", n)
+    n = re.sub(r"[^A-Za-z0-9]+", "_", n).strip("_").lower() or "field"
+    return "f_" + n if n[0].isdigit() else n
+
+
+def column_names(fields):
+    """Each field's column. Names are the field's in lower snake case. A field named like one of Splunk's own
+    columns (time, host, source, sourcetype) gets `event_` in front. Fields whose names come out the same, such as
+    `SrcIP` and `src_ip`, are told apart by a number: `src_ip`, `src_ip_2`, in the order of the fields' names."""
+    taken, names = set(BASE), {}
+    for f in sorted(fields, key=lambda f: (snake(f), f)):
+        n = snake(f)
+        if n in BASE:
+            n = "event_" + n
+        base, i = n, 1
+        while n in taken:
+            i += 1
+            n = f"{base}_{i}"
+        taken.add(n)
+        names[f] = n
+    return names
+
+
 WHOLE = r"^-?(0|[1-9]\d{0,17})$"
-DECIMAL = r"^-?(0|[1-9]\d{0,14})(\.\d{1,15})?$"
-MAX_COLUMNS = 250  # the rarest fields beyond this stay in `raw` only
+DECIMAL = r"^-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?$"  # no leading zero: `0409` or `0000000013` stays text
+
+
+def exact_float(value):
+    """Whether a float64 holds this number exactly: the float written back is the same number."""
+    return decimal.Decimal(repr(float(value))) == decimal.Decimal(value)
 
 
 def finish_table(job):
-    """A table's parts -> its final files. A column becomes a number only when every value in it is one."""
+    """A table's parts -> its final files, with every field its own column. A column becomes a number only when
+    every value in it is one, and a decimal only when every value fits a float64 exactly. Returns the table, its rows, and the original name of each field's column."""
     folder, out = job
     table, files = os.path.basename(folder), sorted(glob.glob(folder + "/*.parquet"))
     if table.endswith("_index_times"):
-        schema = pq.read_schema(files[0])
+        schema, rename = pq.read_schema(files[0]), {}
     else:
-        filled, whole, decimal = collections.Counter(), {}, {}
+        whole, decimal = {}, {}
         for f in files:
             t = pq.read_table(f)
             for c in t.column_names:
-                if c in BASE or c == "raw":
+                if not c.startswith(FIELD):
                     continue
                 values = t[c].drop_null()
-                filled[c] += len(values)
+                whole.setdefault(c, True)
+                decimal.setdefault(c, True)
                 if len(values):
-                    whole[c] = whole.get(c, True) and pc.all(pc.match_substring_regex(values, WHOLE)).as_py()
-                    decimal[c] = decimal.get(c, True) and pc.all(pc.match_substring_regex(values, DECIMAL)).as_py()
+                    whole[c] = whole[c] and pc.all(pc.match_substring_regex(values, WHOLE)).as_py()
+                    decimal[c] = decimal[c] and pc.all(pc.match_substring_regex(values, DECIMAL)).as_py()
+        for c in [c for c in decimal if decimal[c] and not whole[c]]:  # every value must fit a float64 exactly
+            decimal[c] = all(exact_float(v) for f in files if c in pq.read_schema(f).names
+                             for v in pq.read_table(f, columns=[c])[c].drop_null().to_pylist())
+        names = column_names([c[len(FIELD):] for c in whole])
+        rename = {FIELD + f: n for f, n in names.items()}
         kind = lambda c: pa.int64() if whole[c] else pa.float64() if decimal[c] else pa.string()
-        columns = sorted(c for c, n in filled.most_common(MAX_COLUMNS) if n)
-        if len(filled) > MAX_COLUMNS:
-            print(f"{table}: {len(filled) - MAX_COLUMNS} rare fields have no column and are only in `raw`", flush=True)
         schema = pa.schema([("time", UTC_MS), *((c, pa.string()) for c in BASE[1:]),
-                            *((c, kind(c)) for c in columns), ("raw", pa.string())])
+                            *sorted(((rename[c], kind(c)) for c in whole), key=lambda x: x[0])])
+    back = {v: k for k, v in rename.items()}
     os.makedirs(f"{out}/{table}", exist_ok=True)
-    writer, file, in_file, rows = None, 0, 0, 0
+    writer, file, in_file, rows_out = None, 0, 0, 0
     for f in files:
         t = pq.read_table(f)
-        t = pa.table([t[c.name].cast(c.type) if c.name in t.column_names else pa.nulls(t.num_rows, c.type) for c in schema],
-                     schema=schema)
+        t = pa.table([t[back.get(c.name, c.name)].cast(c.type) if back.get(c.name, c.name) in t.column_names
+                      else pa.nulls(t.num_rows, c.type) for c in schema], schema=schema)
         if writer is None:
             writer = pq.ParquetWriter(f"{out}/{table}/{file:04d}.parquet", schema, compression="zstd")
         writer.write_table(t)
-        rows, in_file = rows + t.num_rows, in_file + t.num_rows
+        rows_out, in_file = rows_out + t.num_rows, in_file + t.num_rows
         if in_file >= 1_500_000:
             writer.close()
             writer, file, in_file = None, file + 1, 0
     if writer:
         writer.close()
-    return table, rows
+    return table, rows_out, {n: f for f, n in names.items()} if rename else {}

@@ -49,7 +49,7 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 ./1_download.sh
 ```
 
-**2. Prepare.** Turns every log into a Parquet table with its own README, and splits the benchmark into `questions.json`, which the agent sees, and `key.json`, which only the grader reads. Splunk isn't needed: the script reads its files directly and checks the event counts against Splunk's own.
+**2. Prepare.** Turns every log into a Parquet table with its own README, every field of every event in its own column, and splits the benchmark into `questions.json`, which the agent sees, and `key.json`, which only the grader reads. Splunk isn't needed: the script reads its files directly and checks the event counts against Splunk's own.
 
 ```bash
 python 2_prepare.py
