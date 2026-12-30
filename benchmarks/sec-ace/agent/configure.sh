@@ -3,9 +3,7 @@
 set -euo pipefail
 set_() { hermes config set "$@" > /dev/null; }
 
-# Model: high reasoning, through OpenRouter. Claude models are served by Anthropic (answer.sh lifts that for others).
-set_ model.provider openrouter
-set_ provider_routing.order '["anthropic"]'
+# Model: high reasoning. answer.sh picks the provider: Anthropic for Claude, OpenRouter for the rest.
 set_ agent.reasoning_effort high
 
 # Only the Infino tools and the agent's own terminal, files and code. No web.

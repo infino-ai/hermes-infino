@@ -4,11 +4,19 @@
 H=~/.hermes
 set_() { hermes config set "$@" > /dev/null; }
 set_ model.default "$MODEL"
-case "$MODEL" in anthropic/*) ;; *) set_ provider_routing.order '[]' ;; esac
+touch $H/.env && chmod 600 $H/.env
+case "$MODEL" in
+  claude-*) set_ model.provider anthropic
+            grep -q '^ANTHROPIC_API_KEY=' $H/.env || printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >> $H/.env ;;
+  anthropic/*) set_ model.provider openrouter     # Claude through OpenRouter: served by Anthropic only
+            set_ provider_routing.order '["anthropic"]' ;;
+  *)        set_ model.provider openrouter
+            set_ provider_routing.order '[]' ;;
+esac
+unset ANTHROPIC_API_KEY
 set_ INFINO_AUTHOR "$AUTHOR"
 set_ mcp_servers.infino.env.INFINO_FLEET_URL "$INFINO_URL"
 set_ mcp_servers.infino.env.INFINO_FLEET_TEAM_DATABASE "$DATABASE"
-touch $H/.env && chmod 600 $H/.env
 grep -q '^INFINO_API_KEY=' $H/.env || printf 'INFINO_API_KEY=%s\n' "$INFINO_API_KEY" >> $H/.env
 unset INFINO_API_KEY
 
