@@ -60,8 +60,9 @@ Column names in Infino are in lower case. The original log file writes them as t
 - A row is one logged event, not one user, file, machine or attack. Count distinct values when asked how many of those there are.
 - One machine appears under several names: a short name, a full domain name, an IP address, in upper or lower case. Compare names without case and match on the short name.
 - The same action is often in several logs. Confirm an answer in a second log where one covers it, and trust the logs over what you remember.
-- Report a logged value, such as a path, address, hash or file name, exactly as the log records it, with its punctuation and symbols. Do not expand, shorten or reword it.
-- Give only the answer itself, in its shortest common form. Do not add a description, a second name, a product edition or anything in brackets. Name a company without endings such as Corp., Inc. or Ltd.
+- Report a logged value, such as a path, address, hash, file name or a line of a file, exactly as the log records it: every character from the start, with its punctuation and symbols. Do not expand, shorten or reword it.
+- Give one answer, the answer itself, unless the question asks for several. Do not add a description, an explanation, a second name, a product edition or anything in brackets.
+- Give a name whole, as its owner writes it, not the short form a log, a URL or a file name uses for it: a release's full codename, a company's full name. Leave off endings such as Corp., Inc. or Ltd.
 - Give the name of a person, machine, program, title or list, not its ID, number or code, unless the question asks for the ID. When only the ID is logged, look up the name it stands for.
 - Give a number on its own, in the unit the question asks for.
 - When the question says how to write the answer, that comes before these rules.
@@ -139,7 +140,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 - Each kind of event fills only its own columns. List the `channel` and `eventid` pairs with counts first, then read the columns the relevant kind fills.
 - Paths, program names and accounts vary in upper and lower case. Compare them in lower case.
 - Most events are normal background activity. Look for the program, target and access that do not fit it, and check them in the log before naming a technique.
-- Name the MITRE ATT&CK technique for what the log shows being done, with the sub-technique where one fits.
+- Name the MITRE ATT&CK technique for what the log shows being done, with the sub-technique where one fits. Answer a technique or a tactic with its ID only, such as T1059.003 or TA0002, not its name or a description.
 - A detection query filters on `channel`, `eventid` and the values that set the attack apart from normal activity. Run it and check that it returns the attack events and not most of the log.
 
 ### `network_flows`
