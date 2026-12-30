@@ -67,7 +67,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 - Give a number on its own, in the unit the question asks for.
 - When the question says how to write the answer, that comes before these rules.
 - Commands, mail bodies and form data can be base64 or URL encoded. Decode them before searching for plain text.
-- A long text is stored as several rows, numbered in `chunk`, and `start_line` and `end_line` say which of its lines each row holds. A text over 60 lines is cut into windows of 60 lines that start every 50 lines, so a row that starts before the previous row's `end_line` repeats that row's last lines. Adding up the rows of such a text counts those lines twice: leave them out when you measure a whole text, such as its length.
+- A long text is stored as several rows, numbered in `chunk`, and `start_line` and `end_line` say which of its lines each row holds. A text over 60 lines is cut into windows of 60 lines that start every 50 lines. A row whose `start_line` is lower than the previous row's `end_line` starts a new window, and its lines from `start_line` to that `end_line` repeat ones already counted: leave them out when you measure a whole text, such as its length. A row whose `start_line` equals the previous row's `end_line` is the next piece of the same line and repeats nothing.
 
 ### `botsv1_*`, `botsv2_*`, `botsv3_*`
 
