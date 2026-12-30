@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Step 4: ask Hermes the question. Hermes, and for `cloud` the Infino plugin, are installed once by their own
-# installers into runs/<run>/home, which is then kept as runs/<run>/home.tpl. Each run starts from a fresh copy of
-# it, put back at runs/<run>/home: Hermes records its install's absolute paths and starts only from there.
+# installers into runs/<run>/home, which is then kept as runs/<run>/home.tpl. Before each run, runs/<run>/home is
+# made identical to it again (rsync --delete: only the files the last run changed or added are touched), in place:
+# Hermes records its install's absolute paths and starts only from there.
 #
 #   files  Hermes on its own, over the mailbox as plain files (data/files/mailbox), with its own shell and file tools
 #   cloud  Hermes with the plugin signed in to Infino Cloud, with infino_ask on, its memory on as shipped.
@@ -54,7 +55,7 @@ install() {  # Hermes by its installer, then for cloud the plugin by its own, in
 
 for i in $(seq 1 "${RUNS:-1}"); do
   OUT=$DIR/$SETUP-$(date -u +%Y%m%d%H%M%S); mkdir -p "$OUT"
-  rm -rf "$DIR/home" && cp -a "$DIR/home.tpl" "$DIR/home" || { echo "could not reset $DIR/home" >&2; exit 1; }
+  rsync -a --delete "$DIR/home.tpl/" "$DIR/home/" || { echo "could not reset $DIR/home" >&2; exit 1; }
   export HOME=$DIR/home PATH=$DIR/home/.local/bin:$PATH
   HH=$HOME/.hermes
   hermes --version | head -n 1 | tee "$OUT/version.txt"

@@ -193,6 +193,42 @@ def test_a_home_that_cannot_be_reset_stops_the_run(tmp_path):
     assert (tmp_path / "installs.log").read_text().splitlines().count("chat") == 1
 
 
+def test_each_run_resets_only_what_the_last_run_changed(tmp_path):
+    """A run's additions are removed and its changes undone before the next
+    run, and the files it left alone are not copied again."""
+    acme = acme_copy(tmp_path)
+    bin_dir = fake_installers(tmp_path)
+    (bin_dir / "hermes").write_text("""#!/usr/bin/env bash
+case "$1" in
+  --version) echo fake ;;
+  chat)
+    echo chat >> "$INSTALL_LOG"
+    echo "$RANDOM" > "$HOME/.hermes/leftover"
+    echo changed > "$HOME/hermes-installed"
+    echo answer ;;
+esac
+exit 0
+""")
+    assert run_files(tmp_path, runs=1).returncode == 0
+    home = acme / "runs" / "run" / "home"
+    untouched = home / "home-at-install"
+    before = untouched.stat().st_ino
+    assert (home / ".hermes" / "leftover").exists()
+
+    bin_dir.joinpath("hermes").write_text("""#!/usr/bin/env bash
+case "$1" in
+  --version) echo fake ;;
+  chat) ls "$HOME/.hermes" > "$HOME/../seen"; cat "$HOME/hermes-installed" >> "$HOME/../seen"; echo answer ;;
+esac
+exit 0
+""")
+    assert run_files(tmp_path, runs=1).returncode == 0
+    seen = (acme / "runs" / "run" / "seen").read_text().split()
+    assert "leftover" not in seen
+    assert seen[-1] == "hermes"
+    assert untouched.stat().st_ino == before
+
+
 def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:
     acme = tmp_path / "acme"
     acme.mkdir()
