@@ -65,7 +65,7 @@ exit 0
 
 def run_install(tmp_path: Path, hermes_rc: int, infino_rc: int) -> subprocess.CompletedProcess:
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path / "caller-home"),
-           "OPENROUTER_API_KEY": "test", "INFINO_URL": "https://infino.invalid",
+           "ANTHROPIC_API_KEY": "test", "INFINO_URL": "https://infino.invalid",
            "INFINO_API_KEY": "test", "INFINO_DATABASE": "acme",
            "HERMES_INSTALL_RC": str(hermes_rc), "INFINO_INSTALL_RC": str(infino_rc),
            "INSTALL_LOG": str(tmp_path / "installs.log")}
@@ -92,7 +92,7 @@ def test_a_failed_plugin_install_is_retried_on_the_next_run(tmp_path):
     assert first.returncode != 0
     home_tpl = acme / "runs" / "run" / "home.tpl"
     assert not (home_tpl / ".installed").exists()
-    (home_tpl / "stale-file").write_text("left behind by the failed install")
+    (acme / "runs" / "run" / "home" / "stale-file").write_text("left behind by the failed install")
 
     second = run_install(tmp_path, hermes_rc=0, infino_rc=0)
 
@@ -103,17 +103,31 @@ def test_a_failed_plugin_install_is_retried_on_the_next_run(tmp_path):
     assert (tmp_path / "installs.log").read_text().splitlines() == ["hermes", "infino", "hermes", "infino"]
 
 
-def test_paths_written_during_install_still_resolve_after_publication(tmp_path):
+def test_each_run_starts_from_the_path_hermes_was_installed_at(tmp_path):
+    """Hermes records its install's absolute paths and refuses to start from a
+    copy elsewhere, so the kept install is put back where it was made."""
     acme = acme_copy(tmp_path)
     fake_installers(tmp_path)
 
     run = run_install(tmp_path, hermes_rc=0, infino_rc=0)
 
     assert run.returncode == 42  # the fake `hermes --version`, after install
-    home_tpl = acme / "runs" / "run" / "home.tpl"
-    recorded = (home_tpl / "home-at-install").read_text().strip()
-    assert recorded == str(home_tpl)
-    assert Path(recorded).is_dir()
+    run_home = acme / "runs" / "run" / "home"
+    recorded = (acme / "runs" / "run" / "home.tpl" / "home-at-install").read_text().strip()
+    assert recorded == str(run_home)
+    assert (run_home / "home-at-install").read_text().strip() == recorded
+
+
+def test_the_anthropic_provider_is_installed_with_hermes(tmp_path):
+    acme = acme_copy(tmp_path)
+    bin_dir = fake_installers(tmp_path)
+    hermes = bin_dir / "hermes"
+    hermes.write_text(hermes.read_text().replace("exit 0\n", 'echo "$*" >> "$INSTALL_LOG"\nexit 0\n'))
+
+    run = run_install(tmp_path, hermes_rc=0, infino_rc=0)
+
+    assert run.returncode == 42
+    assert (tmp_path / "installs.log").read_text().splitlines() == ["hermes", "pm install --extra anthropic", "infino"]
 
 
 def prepare_files(tmp_path: Path, messages: list[dict], attachments: list[dict]) -> Path:
