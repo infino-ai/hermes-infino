@@ -24,7 +24,6 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 - `*_stream_smtp`: email, including subject, sender, recipients, body and attachment names.
 - `*_stream_http`: web requests and responses, including form data and headers.
 - `botsv3_index_times`: for every version 3 event, when Splunk indexed it. `time` is the event's own time and `index_time` is when it was indexed (`_indextime` in Splunk). `host`, `source` and `sourcetype` are the same as in the event's own table.
-- `*_other`: small sourcetypes that have no table of their own. Filter on `sourcetype`.
 
 ### Companies
 
@@ -36,9 +35,10 @@ A table loaded from a bucket has the bucket's name in front: `hunt_01` from the 
 
 - `time`: event time, UTC.
 - `host`: the machine that reported the event. `source`: the file or feed it came from. `sourcetype`: the Splunk sourcetype.
-- `raw`: the full original event text. It always holds everything, including fields that have no column.
 
-The other columns are fields taken from the event, in lower snake case: `src_ip`, `dest_ip`, `dest_port`, `uri_path`, `http_user_agent`, `command_line`, `parent_command_line`. Nested JSON names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field that held several values is a JSON array as text, or the values with ` | ` between them where the event repeats the field. Tables without extra columns (for example syslog) have only `raw`.
+Every other column is one field of the event, named as the log names it, in lower snake case: `src_ip`, `dest_ip`, `uri_path`, `command_line`, `parent_command_line`. Nested names are joined with `_`: `userIdentity.userName` is `user_identity_user_name`. A field named `time`, `host`, `source` or `sourcetype` has `event_` in front: `event_host`. A field that holds several values, or repeats in one event, is a JSON array as text. Each kind of event fills only its own columns.
+
+Tables of command output (`*_ps`, `*_top`, `*_netstat`, `*_df`, `*_lsof`, `*_who`, `botsv3_perfmon` and the like) have one row per line of the output, as Splunk's multikv reads them, so one run of the command is several rows with the same `time` and `host`.
 
 ## Investigation tables
 
@@ -70,12 +70,11 @@ Column names in Infino are in lower case. The original log file writes them as t
 ### `botsv1_*`, `botsv2_*`, `botsv3_*`
 
 - `time` is when the event happened, in UTC. Cut days in UTC, unless the question asks for another time zone.
-- `raw`, where present, holds the whole original event. When no column has what you need, search `raw` before concluding it is not logged.
 - The versions are separate environments. Never join or combine tables of different versions.
 
 ### `*_wineventlog`
 
-- A table has columns for its 250 most common fields. A rarer field is only in `raw`, so search `raw` for a field that has no column.
+- `message` is the event's whole Message text. Each `Name: value` line in it is also its own column, named by its section and name: `Account Name` under `New Logon:` is `new_logon_account_name`. A line of prose or a numbered list line stays in `message` only.
 - `event_code` says what happened: 4624 logon, 4625 failed logon, 4688 process started, 4689 process ended, 4720 account created, 4732 member added to a local group, 7045 service installed.
 - An `event_code` has a meaning only within its channel. The channel is in `source`, such as WinEventLog:Security.
 
@@ -95,7 +94,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 
 - The caller is `user_identity_user_name`, and the key used is `user_identity_access_key_id`. An assumed role has no user name: use `user_identity_arn`.
 - A call failed when `error_code` is set. A row without it succeeded. `error_message` says what was refused.
-- `event_source` is the AWS service, `event_name` the call and `source_ipaddress` where it came from.
+- `event_source` is the AWS service, `event_name` the call and `source_ip_address` where it came from.
 
 ### `*_stream_*`
 
