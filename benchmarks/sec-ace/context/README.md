@@ -153,6 +153,7 @@ Column names in Infino are in lower case. The original log file writes them as t
 - A row is one email, with the columns `id`, `from_addr`, `from_domain`, `subject`, `reply_to`, `x_mailer` and `body`. There are 20,137 emails.
 - `from_domain` is the sender's domain and `reply_to` where an answer goes. A `reply_to` domain that differs from `from_domain` is a sign of spoofing.
 - Phishing senders imitate a known company's domain with swapped or added characters.
+- Typosquatting here means every domain that imitates a known brand's: a misspelled brand, such as a digit for a letter (`micr0soft-verify.com`), and a correctly spelled brand with a word added (`github-security.org`). Count both when a question asks about typosquatting.
 - An `x_mailer` of PHPMailer or a bulk mail client, and an urgent subject line, are signs of phishing.
 
 ## What each investigation holds
