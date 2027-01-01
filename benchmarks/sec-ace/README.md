@@ -106,6 +106,8 @@ python 5_grade.py my-run --missed     # also list the wrong answers
 
 A question that was asked and never finished counts as wrong. The score says so when some questions were not asked.
 
+It also prints the median time a question took and the model cost. The cost is priced the way Cisco prices its leaderboard: the tokens Hermes counted for each question, at the prices in Cisco's dated OpenRouter snapshot, with cache reads at the cache-read price.
+
 ## How the agent is set up
 
 - **Model:** Claude Opus 5.5 at high reasoning, up to 30 turns and 20 minutes a question. `--model` takes another Claude model, or any OpenRouter model, such as `deepseek/deepseek-v4.1-flash-1214`, with `OPENROUTER_API_KEY` set.
