@@ -8,15 +8,13 @@ Signing in with `hermes infino login` sets the key, team database and URL, and t
 
 | What you get | How to turn it on | What it costs |
 | --- | --- | --- |
-| **The ask tool.** The agent can hand a question in plain language to `infino_ask`. Infino chooses and runs the searches over the team database, and returns the rows it found. See [Tools](tools.md). | `INFINO_MCP_ASK: "1"` in the `env` block | Each call runs a model billed to your account. It needs an account with Infino Cloud's agent tools. |
 | **The context engine.** Hermes sends what Infino ranks for the agent's current step, instead of the session's whole history. See [Smaller requests in long sessions](context.md). | `engine: infino` under `context:` in the profile's config | Each step that would leave something out asks Infino first. |
-
-`INFINO_MCP_ASK` takes `1`, `true` or `yes`.
 
 ## On unless you turn them off
 
 | What you get | How to turn it off | What it costs |
 | --- | --- | --- |
+| **The ask tool.** The agent can hand a question in plain language to `infino_ask`. Infino chooses and runs the searches over the team database, and returns the rows it found. It's offered only to an account with Infino Cloud's agent tools. See [Tools](tools.md). | `INFINO_MCP_ASK: "0"` in the `env` block | Each call runs a model billed to your account. |
 | **Ranked recall.** Signed in, Infino ranks the memories recall shows for each turn's message, instead of taking the search's top results. See [Ranked recall](data.md#ranked-recall). | `INFINO_RANK_RECALL=off` | A model reads the text of each memory it grades, on every turn. |
 | **Sessions found by meaning.** `conversations` and `traces` get an embedding column, so a search finds a message or tool result by meaning as well as by its words. | `INFINO_EMBED_TRANSCRIPTS=off` | They're the largest tables, so this is most of the embedding. It counts when a table is made, by the first machine that syncs to it. A table keeps the kind it was made with. |
 | **Team skills.** This profile loads the skills teammates publish. | `INFINO_TEAM_SKILLS=off` | — |
