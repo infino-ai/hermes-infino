@@ -28,11 +28,11 @@ Same model, same question, same data, one run each. The hard part is the pause: 
 
 ### Example: Investigating a security incident
 
-[Sec-ACE](https://cisco-foundation-ai.github.io/sec-ace/) is Cisco's open benchmark for AI security agents. In its defense part, an agent gets the logs, network traffic or emails from an incident and answers questions about it. Hermes with Infino Cloud got **83.4%** of the 325 questions right. Cisco's best result is 76.6%, on the same model.
+[Sec-ACE](https://cisco-foundation-ai.github.io/sec-ace/) is Cisco's open benchmark for AI security agents. In its defense part, an agent gets the logs, network traffic or emails from an incident and answers questions about it. Hermes with Infino Cloud got **83.4%** of the 325 questions right. 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sec-ace-dark.svg">
-  <img alt="Accuracy against cost per question on the 325 defense questions of Cisco's Sec-ACE. Hermes with Infino gets 83.4% at $0.17 a question. Cisco's agent gets 76.6% at $0.12 on Opus 5.5, and less on every other model." src="docs/images/sec-ace-light.svg">
+  <img alt="Accuracy against cost per question on the 325 defense questions of Cisco's Sec-ACE. Hermes with Infino gets 83.4% at $0.17 a question. Cisco's test agent gets 76.6% at $0.12 on Opus 5.5, and less on every other model. It also does not include any Splunk costs to store and retrieve the data, whereas Hermes results include Infino costs." src="docs/images/sec-ace-light.svg">
 </picture>
 
 <sub>Cisco's scores are from its leaderboard, with its most recent models shown. Model cost uses Cisco's formula. Ours adds Infino's query charges, under one cent a question. Neither includes loading the logs, and Cisco's leaves out Splunk's license.</sub>
