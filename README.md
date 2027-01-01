@@ -16,7 +16,7 @@ Hermes agents can already search team and company data. The question is how fast
 
 A deal is approved, legal withdraws the approval, a smaller pilot replaces it, and the pilot is paused in Slack. Then someone forwards the original approval, and it looks like the deal is on. We put those five messages into a mailbox of 700,000 and asked Hermes: *"Where do we stand with Acme, and can we move forward?"*
 
-| | Hermes on raw files | With Infino, self-hosted | With Infino Cloud |
+| | Hermes on raw files | With Infino open source | With Infino Enterprise (Infino Cloud) |
 | --- | ---: | ---: | ---: |
 | Right answer | Yes | Yes | Yes |
 | Decisions linked to their source | 0 of 5 | 4 of 5 | **5 of 5** |

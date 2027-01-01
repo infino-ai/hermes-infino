@@ -6,7 +6,7 @@ The test asked Hermes questions like *"What did Acme most recently ask us to res
 
 The trick with quoted text is not to rely on ranking to find the reply. Search finds the request. Then SQL reads the messages that came after it, in date order, and the reply is one of them, no matter how many forwards quote the request. In our test Hermes found the request, our reply and the decision every time.
 
-**1. Messages or threads?** Messages. Put one row per email or Slack message in one table, with the thread ID as a column. To read a thread, pick its rows and sort them by date. Attachments go in a second table, one row per chunk of text, with the ID of the message they came with. This works the same self-hosted and in Infino Cloud.
+**1. Messages or threads?** Messages. Put one row per email or Slack message in one table, with the thread ID as a column. To read a thread, pick its rows and sort them by date. Attachments go in a second table, one row per chunk of text, with the ID of the message they came with. This works the same in Infino open source and Infino Cloud.
 
 **2. People, companies and dates.** Keep them as plain columns. You don't need to pull out entities. Make the sender name, sender email and recipients searchable, so a name that's only in the sender field still matches. Find a company by its email domain or its deal channel. The thread ID, the reply-to ID, the channel and the attachment's message ID tie conversations together, and the sent date puts them in order.
 
@@ -53,6 +53,6 @@ ORDER BY sent_at;
 
 **A company-wide second brain.** That's what the Hermes plugin is for. Each person's Hermes saves their work to a shared team database as they go. Personal memory goes to a database only they can reach. Everyone gets their own key, and the platform only lets a key into the databases it was given (see [Permissions](permissions.md)). Company data like this email and Slack can sit in the same team database, so one search covers both.
 
-**Self-hosted or Infino Cloud?** Both run the same engine on the same tables. Self-hosted, you get hybrid search and SQL, and you handle chunking, embeddings and reranking yourself. Infino Cloud does those for you, writes a description of every table for the agent, returns a link with every row, and gives you team and personal databases with their own keys. Your data can stay in your own bucket.
+**Infino open source or Infino Cloud?** Both run the same engine on the same tables. With Infino open source, you get hybrid search and SQL, and you handle chunking, embeddings and reranking yourself. Infino Cloud does those for you, writes a description of every table for the agent, returns a link with every row, and gives you team and personal databases with their own keys. Your data can stay in your own bucket.
 
 At 6,700 messages, Hermes got the facts right with and without Infino, but only the Infino runs linked to their sources. The big differences in time and tool calls showed up at 700,000 messages.

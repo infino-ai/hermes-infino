@@ -22,7 +22,7 @@ The right answer: the full rollout isn't approved, the pilot was approved but is
 
 ## Results
 
-| | Raw files, no plugin | Plugin, self-hosted | Plugin on Infino Cloud |
+| | Raw files, no plugin | Plugin, Infino open source | Plugin on Infino Enterprise (Infino Cloud) |
 | --- | ---: | ---: | ---: |
 | Status right | Yes | Yes | Yes |
 | Decisions linked | 0 of 5 | 4 of 5 | **5 of 5** |
@@ -90,7 +90,7 @@ It also said how far its evidence went: "The messages end on Dec 14, so anything
 - **Data:** a made-up company's 699,974 emails and Slack messages, and 26,612 attachment chunks. The five messages have IDs inside the mailbox's range, so nothing marks them out.
 - **Agent:** Hermes 1.0.8 with Claude Opus 5.5 at high reasoning effort, the same in all three runs, each from a clean Hermes. No prompt, skill or code was added for the question.
 - **Raw files:** the mailbox as one text file per message, read with Hermes's own shell and file tools. The files carry no links.
-- **Self-hosted:** the plugin signed out, on Infino's open-source engine. We loaded the mailbox with our own scripts and embedded it on a GPU.
+- **Infino open source:** the plugin signed out, on Infino's open-source engine. We loaded the mailbox with our own scripts and embedded it on a GPU.
 - **Infino Cloud:** the plugin signed in, with `infino_ask` turned on. The mailbox was loaded with one call per table.
 - **Cost:** the model cost is an estimate from tokens. Infino's charges come from the account's meter, at list prices. Loading the mailbox isn't included in any of the three.
 
