@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-labelledby="t"><title id="t">Accuracy against cost per question on the 325 defense questions of Cisco's Sec-ACE. Hermes with Infino: 86.8% at $0.17. Cisco's agent on Opus 5.5: 76.6% at $0.12.</title><rect width="960" height="560" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-labelledby="t"><title id="t">Accuracy against cost per question on the 325 defense questions of Cisco's Sec-ACE. Hermes with Infino: 83.4% at $0.17. Cisco's agent on Opus 5.5: 76.6% at $0.12.</title><rect width="960" height="560" fill="#ffffff"/>
 <circle cx="10" cy="20" r="7" fill="#237be0"/>
 <text x="24.0" y="25.0" text-anchor="start" fill="#10223a" font-size="14" font-weight="600">Hermes with Infino, on Opus 5.5</text>
 <circle cx="320" cy="20" r="7" fill="#f4732f"/>
@@ -24,8 +24,8 @@
 <text x="783.7" y="528.0" text-anchor="middle" fill="#4a5b70" font-size="14" font-weight="400">$0.50</text>
 <text x="930.0" y="528.0" text-anchor="end" fill="#4a5b70" font-size="14" font-weight="400">$0.60</text>
 <text x="940.0" y="554.0" text-anchor="end" fill="#4a5b70" font-size="14" font-weight="400">Cost per question</text>
-<circle cx="302.1" cy="117.6" r="11" fill="#237be0"/>
-<text x="322.1" y="123.6" text-anchor="start" fill="#10223a" font-size="18" font-weight="700">Hermes + Infino 86.8%</text>
+<circle cx="307.9" cy="153.3" r="11" fill="#237be0"/>
+<text x="327.9" y="159.3" text-anchor="start" fill="#10223a" font-size="18" font-weight="700">Hermes + Infino 83.4%</text>
 <circle cx="221.0" cy="224.7" r="7" fill="#f4732f"/>
 <text x="234.0" y="229.7" text-anchor="start" fill="#10223a" font-size="13.5" font-weight="600">Cisco + Opus 5.5 76.6%</text>
 <circle cx="145.5" cy="285.6" r="7" fill="#f4732f"/>
