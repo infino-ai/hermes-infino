@@ -22,7 +22,7 @@ The right answer: the full rollout isn't approved, the pilot was approved but is
 
 ## Results
 
-| | Raw files, no plugin | Plugin, Infino open source | Plugin on Infino Cloud |
+| | Raw files, no plugin | Plugin, Infino open source | Plugin on Infino Enterprise (Infino Cloud) |
 | --- | ---: | ---: | ---: |
 | Status right | Yes | Yes | Yes |
 | Decisions linked | 0 of 5 | 4 of 5 | **5 of 5** |
