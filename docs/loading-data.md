@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-You don't need to load the agents' own data, because the plugin writes it. Company data, like mail, Slack and attachments, is loaded as tables in four steps. The first three happen on your side.
+You don't need to load the agents' own data, because the plugin writes it. Company data, like mail, Slack and attachments, is loaded as tables in four steps. The first three happen on your side. Live telemetry goes through OpenSearch instead (see [Live telemetry](telemetry.md)).
 
 ```mermaid
 flowchart LR

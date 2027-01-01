@@ -28,3 +28,7 @@ Each agent call starts a new Hermes session, and its prompt lists the earlier se
 - **Memory across runs.** Earlier runs on the same repo are in the same tables, so a new review can look up how a similar finding was handled before.
 - **One index per repo.** The main branch is indexed once, then updated file by file. Every PR's run reads that index and never changes it.
 - **More than code.** The same database can hold the service's logs, metrics and traces, so a review can check a change against how the code actually behaves in production.
+
+## Try it
+
+Install the [SuperGrep GitHub App](https://github.com/apps/supergrep) on a repository and it reviews every pull request. It's one click and starts a free trial, or you can use your own Infino key. To give your own Hermes SuperGrep's code search, use its [Hermes plugin](https://github.com/infino-ai/supergrep#hermes).
